@@ -71,6 +71,16 @@ export async function runNotebookLmDeckRetrieval(input: DeckRetrievalInput): Pro
     const usePlaywright = job.nblmEngine === "playwright" && Boolean(config.notebookLm.notebookId);
     if (usePlaywright) {
       await runPlaywrightDeckRetrieval(input, job, log);
+    } else if (config.manga.nblmGenerator === "comic") {
+      // 従来経路の判定(MANGA_DECK_DOM_SCRIPT)はコミックの生成中表示を見分けられず、未完成URLを登録しうる。
+      await handleDeckFailure(
+        input,
+        job,
+        "retrieval_failed",
+        "url_retrieval",
+        "コミックの完成確認は Playwright 経路(NOTEBOOKLM_NOTEBOOK_ID 設定済み)でのみ行います",
+        log
+      );
     } else {
       await runLegacyDeckRetrieval(input, job, log);
     }
@@ -90,7 +100,9 @@ async function runPlaywrightDeckRetrieval(
   log: (message: string) => void
 ): Promise<void> {
   const beforeIds = job.nblmArtifactsBefore ?? [];
-  let retriggered = false;
+  const comic = config.manga.nblmGenerator === "comic";
+  // コミックは再トリガ(=再生成)で上限を消費するため、最初から再トリガ済み扱いにする。
+  let retriggered = comic;
   let lastFailure: DriverFailure | undefined;
 
   for (let attempt = 0; attempt <= DRIVER_RESTART_RETRIES; attempt += 1) {
@@ -114,7 +126,7 @@ async function runPlaywrightDeckRetrieval(
     const session = opened.value;
 
     try {
-      const waited = await session.waitForNewArtifact(beforeIds);
+      const waited = await session.waitForNewArtifact(beforeIds, { strict: comic });
       if (waited.ok) {
         await registerAndNotify(input, job, waited.value, log);
         return;
@@ -154,7 +166,7 @@ async function runPlaywrightDeckRetrieval(
   }
 
   const failure = lastFailure ?? { kind: "unreachable" as const, detail: "デックURL取得に失敗しました" };
-  if (failure.kind === "ui_mismatch" && config.manga.nblmFallbackClaudeChrome) {
+  if (failure.kind === "ui_mismatch" && config.manga.nblmFallbackClaudeChrome && !comic) {
     await notifyUiFallback("Phase4(デックURL取得)", failure.detail, log);
     await runLegacyDeckRetrieval(input, job, log, { skipInitialWait: true });
     return;

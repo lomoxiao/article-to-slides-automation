@@ -32,9 +32,18 @@ export type ArtifactSnapshotItem = {
 export type ArtifactSnapshot = {
   studioFound: boolean;
   items: ArtifactSnapshotItem[];
+  /** Studio パネル全体に「…を生成しています」が出ているか。 */
+  generating?: boolean;
 };
 
-const GENERATING_TEXT = /(生成中|作成中|処理中)/;
+export type SourceCheckState = {
+  title: string;
+  /** チェックボックスが見つからない項目は null。 */
+  checked: boolean | null;
+};
+
+// コミックは「コミックを生成しています...」表示になる(実画面で確認済み)。
+const GENERATING_TEXT = /(生成中|作成中|処理中|生成しています)/;
 const GENERATION_FAILED_TEXT = /(生成に失敗|生成エラー)/;
 /** Step3 トリガ後に新規デックが一度も現れない場合の再確認回数(初回チェック+この回数で打ち切り)。 */
 export const NEW_ARTIFACT_APPEAR_RETRIES = 3;
@@ -54,7 +63,17 @@ export const NBLM_SELECTORS = {
   /** Drive 同期ボタンのテキスト。 */
   driveSyncText: /Google\s?ドライブと同期/,
   /** Studio タブのテキスト(role=tab または button)。 */
-  studioTabText: "Studio"
+  studioTabText: "Studio",
+  /** Studio のコミック生成タイル。 */
+  comicTile: 'studio-panel [data-testid="create-artifact-tile"][aria-label="コミック"]',
+  /** 生成カスタマイズダイアログ。 */
+  dialog: "mat-dialog-container",
+  /** ダイアログ内の対象ソース数表示(「N 件のソース」)。 */
+  dialogSourceCount: "#nb-select-value-3",
+  /** ダイアログの生成ボタン(テキストで「生成」に絞る)。 */
+  dialogGenerateButton: '[data-testid="dialog-action-button"] button',
+  /** ソース一覧のタイトル要素。 */
+  sourceTitle: ".source-title, [class*='source-title']"
 } as const;
 
 export function notebookUrl(notebookId: string): string {
@@ -76,6 +95,40 @@ export function classifyArtifactItem(item: ArtifactSnapshotItem): "ready" | "gen
   if (GENERATION_FAILED_TEXT.test(item.text)) return "generation_failed";
   if (GENERATING_TEXT.test(item.text)) return "generating";
   return "ready";
+}
+
+/**
+ * コミックは生成直後の項目テキストが空のことがあり、空を完成扱いすると未完成URLを登録してしまう。
+ * strict(comic)では「テキストあり・パネル全体も生成中表示なし」まで待つ。
+ */
+export function isArtifactComplete(item: ArtifactSnapshotItem, snapshot: ArtifactSnapshot, strict: boolean): boolean {
+  if (classifyArtifactItem(item) !== "ready") return false;
+  if (!strict) return true;
+  return item.text.trim().length > 0 && snapshot.generating !== true;
+}
+
+/**
+ * コミック生成前の確認(純粋関数・テスト対象)。問題があれば理由を返す。
+ * 生成は押すたびに上限を消費するため、ソースの取り違えは押す前に止める。
+ * dialogSourceLabel 省略時(ダイアログを開く前)はソース一覧だけを確認する。
+ */
+export function checkComicPreconditions(
+  sources: SourceCheckState[],
+  dialogSourceLabel?: string | null
+): string | undefined {
+  if (sources.length === 0) return "ソース一覧を読み取れません";
+  const titles = sources.map((source) => source.title);
+  const missing = NBLM_SOURCE_NAMES.filter((name) => !titles.includes(name));
+  if (missing.length > 0) return `必要なソースがありません: ${missing.join(", ")}`;
+  const unchecked = sources.filter((source) => source.checked !== true).map((source) => source.title);
+  if (unchecked.length > 0) return `チェックされていないソースがあります: ${unchecked.join(", ")}`;
+  if (dialogSourceLabel === undefined) return undefined;
+  const count = dialogSourceLabel?.match(/(\d+)\s*件のソース/);
+  if (!count) return `ダイアログの対象ソース数を読み取れません (${dialogSourceLabel ?? "なし"})`;
+  if (Number(count[1]) !== sources.length) {
+    return `ダイアログの対象ソース数(${count[1]})がソース一覧(${sources.length})と一致しません`;
+  }
+  return undefined;
 }
 
 type OpenSessionInput = {
@@ -206,6 +259,67 @@ export class NotebookLmSession {
   }
 
   /**
+   * Studio のコミックタイルからダイアログを開き、ソース確認が通ったときだけ「生成」を1回押す。
+   * 押す前の失敗は ui_mismatch で返す(押していないので上限は消費していない)。
+   * 押した後は何が起きても ok を返し、呼び出し側に再押下させない。
+   */
+  async triggerComic(): Promise<DriverResult<void>> {
+    const gotoList = await this.gotoSourceList();
+    if (!gotoList.ok) return gotoList;
+
+    let sources: SourceCheckState[] = [];
+    try {
+      // チェックボックスは一覧より遅れて描画されることがあるため、揃うまで少し待つ。
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        sources = ((await this.page.evaluate(SOURCE_CHECK_SCRIPT)) as SourceCheckState[] | undefined) ?? [];
+        if (sources.length > 0 && sources.every((source) => source.checked !== null)) break;
+        await sleep(1_000);
+      }
+    } catch (error) {
+      return this.fail("ui_mismatch", `ソースのチェック状態を読み取れません: ${describeError(error)}`, "trigger-comic");
+    }
+    const sourceProblem = checkComicPreconditions(sources);
+    if (sourceProblem) {
+      return this.fail("ui_mismatch", `コミック生成前の確認に失敗: ${sourceProblem}`, "trigger-comic");
+    }
+
+    const dialog = this.page.locator(NBLM_SELECTORS.dialog).first();
+    try {
+      await this.page.locator(NBLM_SELECTORS.comicTile).first().click({ timeout: 20_000 });
+      await dialog.waitFor({ state: "visible", timeout: 20_000 });
+    } catch {
+      return this.fail("ui_mismatch", "コミック生成ダイアログを開けません", "trigger-comic");
+    }
+
+    const dialogLabel = await dialog
+      .locator(NBLM_SELECTORS.dialogSourceCount)
+      .first()
+      .textContent({ timeout: 10_000 })
+      .then((text) => text?.trim() ?? null)
+      .catch(() => null);
+    const dialogProblem = checkComicPreconditions(sources, dialogLabel);
+    if (dialogProblem) {
+      await this.page.keyboard.press("Escape").catch(() => {});
+      return this.fail("ui_mismatch", `コミック生成前の確認に失敗: ${dialogProblem}`, "trigger-comic");
+    }
+
+    const generate = dialog.locator(NBLM_SELECTORS.dialogGenerateButton).filter({ hasText: /^\s*生成\s*$/ });
+    if ((await generate.count().catch(() => 0)) !== 1) {
+      await this.page.keyboard.press("Escape").catch(() => {});
+      return this.fail("ui_mismatch", "ダイアログの「生成」ボタンを1つに特定できません", "trigger-comic");
+    }
+    try {
+      await generate.click({ timeout: 10_000 });
+    } catch {
+      // クリックが届いたか判別できない。再押下で二重消費しないよう、押した扱いで完成待ちに任せる。
+      this.log("NotebookLM: 「生成」クリックの完了を確認できませんでした(再押下はしません)");
+      return { ok: true, value: undefined };
+    }
+    this.log(`NotebookLM: コミックの「生成」を押しました (${dialogLabel})`);
+    return { ok: true, value: undefined };
+  }
+
+  /**
    * トリガ前スナップショットとの差分で新規デックの完成を待つ。
    * - MANGA_DECK_POLL_INTERVAL_MS ごとに reload + スナップショット
    * - MANGA_DECK_COMPLETE_TIMEOUT_MS 超過で timeout
@@ -213,8 +327,10 @@ export class NotebookLmSession {
    *   使い切ったら generation_failed(Step3 トリガが効いていないのに全体タイムアウト
    *   まで待ち続けない)。生成中デックが見えている間は全体タイムアウトまで待つ。
    * - beforeIds が空(旧ジョブの resume)は最上位 artifact を対象にする(旧挙動フォールバック)
+   * - strict(コミック)は isArtifactComplete で完成を判定し、チャットの回答不能表示は見ない
    */
-  async waitForNewArtifact(beforeIds: string[]): Promise<DriverResult<string>> {
+  async waitForNewArtifact(beforeIds: string[], options: { strict?: boolean } = {}): Promise<DriverResult<string>> {
+    const strict = options.strict === true;
     const deadline = Date.now() + config.manga.deckCompleteTimeoutMs;
     const legacyMode = beforeIds.length === 0;
     let emptyChecks = 0;
@@ -231,13 +347,13 @@ export class NotebookLmSession {
       if (failed) {
         return this.fail("generation_failed", `デック生成に失敗しています: ${failed.text.slice(0, 200)}`, "deck-wait");
       }
-      const ready = candidates.find((item) => classifyArtifactItem(item) === "ready");
+      const ready = candidates.find((item) => isArtifactComplete(item, snapshotResult.value, strict));
       if (ready?.id) {
         return { ok: true, value: artifactUrl(this.notebookId, ready.id) };
       }
 
       // チャット側が後から「回答できません」を出すケースを検出し、無駄な40分待機を避ける。
-      if (candidates.length === 0 && (await this.isUnavailableVisible())) {
+      if (!strict && candidates.length === 0 && (await this.isUnavailableVisible())) {
         return this.fail("nblm_unavailable", "NotebookLM が回答不能応答を返しました(現在、回答できません)", "deck-wait");
       }
 
@@ -443,6 +559,7 @@ export const ARTIFACT_SNAPSHOT_SCRIPT = `(async () => {
 
   return {
     studioFound,
+    generating: /生成しています/.test(document.querySelector("studio-panel")?.innerText ?? ""),
     items: items.map((item) => {
       const labelled = item.querySelector('[aria-labelledby^="artifact-labels-"]');
       const match = (labelled?.getAttribute("aria-labelledby") ?? "")
@@ -453,6 +570,23 @@ export const ARTIFACT_SNAPSHOT_SCRIPT = `(async () => {
       };
     })
   };
+})()`;
+
+// ソース一覧のタイトルとチェック状態。チェックボックスはタイトル要素の祖先(8階層以内)から探す(実画面で確認済み)。
+export const SOURCE_CHECK_SCRIPT = `(() => {
+  const seen = new Map();
+  for (const el of document.querySelectorAll(${JSON.stringify(NBLM_SELECTORS.sourceTitle)})) {
+    const title = (el.textContent ?? "").trim();
+    if (!title || seen.has(title)) continue;
+    let node = el;
+    let checkbox = null;
+    for (let i = 0; i < 8 && node && !checkbox; i += 1) {
+      node = node.parentElement;
+      checkbox = node?.querySelector("input[type=checkbox]") ?? null;
+    }
+    seen.set(title, checkbox ? checkbox.checked : null);
+  }
+  return [...seen].map(([title, checked]) => ({ title, checked }));
 })()`;
 
 function describeError(error: unknown): string {

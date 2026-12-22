@@ -65,7 +65,13 @@ export async function runNotebookLmSourceSync(
   }
 
   try {
+    const comic = config.manga.nblmGenerator === "comic";
     if (!config.notebookLm.notebookId) {
+      if (comic) {
+        // claude --chrome 経路はチャット送信(スライドデック)専用で、コミック生成はできない。
+        job = await updateMangaJob(job, { nblmPhase: "failed" });
+        return { job, status: "failed", detail: "コミック生成には NOTEBOOKLM_NOTEBOOK_ID の設定が必要です" };
+      }
       log("NotebookLM: NOTEBOOKLM_NOTEBOOK_ID 未設定のため claude --chrome 経路で実行します");
       return await runLegacySourceSync(job, log, "NOTEBOOKLM_NOTEBOOK_ID 未設定", deps);
     }
@@ -102,7 +108,7 @@ export async function runNotebookLmSourceSync(
       }
     }
 
-    if (lastFailure?.kind === "ui_mismatch" && config.manga.nblmFallbackClaudeChrome) {
+    if (lastFailure?.kind === "ui_mismatch" && config.manga.nblmFallbackClaudeChrome && !comic) {
       await deps.notifyFallback("Phase3(ソース同期)", lastFailure.detail, log);
       return await runLegacySourceSync(job, log, `ui_mismatch: ${lastFailure.detail}`, deps);
     }
@@ -149,7 +155,11 @@ async function runPlaywrightSourceSyncOnce(
       .map((item) => item.id)
       .filter((id): id is string => id !== null);
 
-    const triggered = await triggerStep3WithRetries(session, log);
+    // コミックは押すたびに上限を消費するため再送リトライしない(triggerComic は押した後は必ず ok)。
+    const triggered =
+      config.manga.nblmGenerator === "comic"
+        ? await session.triggerComic()
+        : await triggerStep3WithRetries(session, log);
     if (!triggered.ok) return { ok: false, failure: triggered.failure };
 
     return { ok: true, artifactsBefore };

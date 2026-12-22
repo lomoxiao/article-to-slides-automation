@@ -15,7 +15,7 @@ const { NotebookLmSession, NEW_ARTIFACT_APPEAR_RETRIES, artifactUrl } =
 const NOTEBOOK_ID = "0b7d8a1c-1111-4222-8333-444455556666";
 const ARTIFACT_NEW = "aaaaaaaa-1111-4222-8333-444455556666";
 
-type Snapshot = { studioFound: boolean; items: { id: string | null; text: string }[] };
+type Snapshot = { studioFound: boolean; items: { id: string | null; text: string }[]; generating?: boolean };
 
 /**
  * ブラウザ無しで waitForNewArtifact を駆動するテスト用セッション。
@@ -33,7 +33,7 @@ async function makeSession(snapshots: Snapshot[]) {
     () => {}
   );
 
-  const calls = { snapshot: 0, reload: 0 };
+  const calls = { snapshot: 0, reload: 0, unavailable: 0 };
   session.snapshotArtifacts = async () => {
     const value = snapshots[Math.min(calls.snapshot, snapshots.length - 1)];
     calls.snapshot += 1;
@@ -43,8 +43,10 @@ async function makeSession(snapshots: Snapshot[]) {
     calls.reload += 1;
     return { ok: true as const, value: undefined };
   };
-  (session as unknown as { isUnavailableVisible: () => Promise<boolean> }).isUnavailableVisible =
-    async () => false;
+  (session as unknown as { isUnavailableVisible: () => Promise<boolean> }).isUnavailableVisible = async () => {
+    calls.unavailable += 1;
+    return false;
+  };
 
   return { session, calls };
 }
@@ -71,4 +73,30 @@ test("waitForNewArtifact keeps waiting once a generating deck appears, then succ
 
   assert.ok(result.ok);
   assert.equal(result.value, artifactUrl(NOTEBOOK_ID, ARTIFACT_NEW));
+});
+
+test("strict (comic) wait does not register a blank or still-generating comic", async () => {
+  const blankBusy: Snapshot = { studioFound: true, generating: true, items: [{ id: ARTIFACT_NEW, text: "" }] };
+  const titledBusy: Snapshot = { studioFound: true, generating: true, items: [{ id: ARTIFACT_NEW, text: "Suica" }] };
+  const blankIdle: Snapshot = { studioFound: true, generating: false, items: [{ id: ARTIFACT_NEW, text: "" }] };
+  const done: Snapshot = { studioFound: true, generating: false, items: [{ id: ARTIFACT_NEW, text: "Suica" }] };
+  const { session, calls } = await makeSession([blankBusy, titledBusy, blankIdle, done]);
+
+  const result = await session.waitForNewArtifact([], { strict: true });
+
+  assert.ok(result.ok);
+  assert.equal(result.value, artifactUrl(NOTEBOOK_ID, ARTIFACT_NEW));
+  assert.equal(calls.snapshot, 4);
+  // コミックはチャットを使わないので回答不能表示は見ない。
+  assert.equal(calls.unavailable, 0);
+});
+
+test("non-strict wait still treats a blank new item as ready (slide deck behavior unchanged)", async () => {
+  const blankBusy: Snapshot = { studioFound: true, generating: true, items: [{ id: ARTIFACT_NEW, text: "" }] };
+  const { session, calls } = await makeSession([blankBusy]);
+
+  const result = await session.waitForNewArtifact([]);
+
+  assert.ok(result.ok);
+  assert.equal(calls.snapshot, 1);
 });

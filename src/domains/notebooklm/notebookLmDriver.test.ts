@@ -2,9 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   ARTIFACT_SNAPSHOT_SCRIPT,
+  SOURCE_CHECK_SCRIPT,
   artifactUrl,
+  checkComicPreconditions,
   classifyArtifactItem,
-  diffNewArtifacts
+  diffNewArtifacts,
+  isArtifactComplete
 } from "./notebookLmDriver.js";
 
 const NOTEBOOK_ID = "0b7d8a1c-1111-4222-8333-444455556666";
@@ -57,6 +60,51 @@ test("ARTIFACT_SNAPSHOT_SCRIPT is a callable IIFE expression (not a bare functio
   // IIFE であること = 式全体が呼び出しで終わることを構文で保証する。
   assert.doesNotThrow(() => new Function(`return (${ARTIFACT_SNAPSHOT_SCRIPT})`));
   assert.match(ARTIFACT_SNAPSHOT_SCRIPT.trimEnd(), /\)\(\)$/);
+});
+
+test("classifyArtifactItem treats the comic in-progress label as generating", () => {
+  assert.equal(
+    classifyArtifactItem({ id: ARTIFACT_A, text: "progress_activity コミックを生成しています... 5 件のソースに基づく" }),
+    "generating"
+  );
+});
+
+test("isArtifactComplete strict mode rejects empty text and panel-wide generating", () => {
+  const titled = { id: ARTIFACT_A, text: "なぜSuicaアプリ予算の7割は「裏側」なのか？" };
+  const blank = { id: ARTIFACT_A, text: "" };
+  const idle = { studioFound: true, items: [titled], generating: false };
+  const busy = { studioFound: true, items: [titled], generating: true };
+
+  assert.equal(isArtifactComplete(titled, idle, true), true);
+  assert.equal(isArtifactComplete(blank, idle, true), false);
+  assert.equal(isArtifactComplete(titled, busy, true), false);
+  // 非 strict(スライドデック)は従来どおり項目テキストだけで判定する。
+  assert.equal(isArtifactComplete(blank, busy, false), true);
+});
+
+test("checkComicPreconditions passes only when all sources are checked and the dialog count matches", () => {
+  const sources = [
+    { title: "step1-output", checked: true },
+    { title: "step2-output", checked: true },
+    { title: "キャラクターシート_ハル.png", checked: true }
+  ];
+
+  assert.equal(checkComicPreconditions(sources), undefined);
+  assert.equal(checkComicPreconditions(sources, "3 件のソース"), undefined);
+  assert.match(checkComicPreconditions(sources, "2 件のソース") ?? "", /一致しません/);
+  assert.match(checkComicPreconditions(sources, null) ?? "", /読み取れません/);
+  assert.match(
+    checkComicPreconditions([...sources.slice(0, 2), { title: "README_使い方.md", checked: false }]) ?? "",
+    /README_使い方\.md/
+  );
+  assert.match(checkComicPreconditions(sources.slice(1)) ?? "", /step1-output/);
+  assert.match(checkComicPreconditions([{ title: "step1-output", checked: null }, sources[1]]) ?? "", /チェック/);
+  assert.match(checkComicPreconditions([]) ?? "", /読み取れません/);
+});
+
+test("SOURCE_CHECK_SCRIPT is a callable IIFE expression", () => {
+  assert.doesNotThrow(() => new Function(`return (${SOURCE_CHECK_SCRIPT})`));
+  assert.match(SOURCE_CHECK_SCRIPT.trimEnd(), /\)\(\)$/);
 });
 
 test("artifactUrl builds the shareable base URL", () => {
