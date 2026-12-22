@@ -174,17 +174,21 @@ function retrievalFail(log: (m: string) => void, detail: string, retryable = fal
   return { status: "retrieval_failed", detail, ...(retryable ? { retryable: true } : {}) };
 }
 
+// 旧ドメインは新ドメインへリダイレクトされる。保存済みの旧URLも受け付けて新ドメインへ揃える。
+const NOTEBOOK_HOSTS = new Set(["notebook.google.com", "notebooklm.google.com"]);
+
 export function normalizeNotebookLmArtifactUrl(raw: string): string | undefined {
   try {
     const url = new URL(raw);
     const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     if (
       url.protocol !== "https:" ||
-      url.hostname !== "notebooklm.google.com" ||
+      !NOTEBOOK_HOSTS.has(url.hostname) ||
       !new RegExp(`^/notebook/${uuid}/artifact/${uuid}/?$`, "i").test(url.pathname)
     ) {
       return undefined;
     }
+    url.hostname = "notebook.google.com";
     url.search = "";
     url.hash = "";
     url.pathname = url.pathname.replace(/\/$/, "");
@@ -268,7 +272,7 @@ if (!result && labelledElement) {
   } else {
     result = {
       status: "ready",
-      url: "https://notebooklm.google.com/notebook/" + notebookMatch[1] + "/artifact/" + artifactMatch[1]
+      url: "https://notebook.google.com/notebook/" + notebookMatch[1] + "/artifact/" + artifactMatch[1]
     };
   }
 }

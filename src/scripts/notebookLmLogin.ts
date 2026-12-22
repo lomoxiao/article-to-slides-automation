@@ -24,7 +24,7 @@ const context = await chromium.launchPersistentContext(config.notebookLm.profile
 const page = context.pages()[0] ?? (await context.newPage());
 const target = config.notebookLm.notebookId
   ? notebookUrl(config.notebookLm.notebookId)
-  : "https://notebooklm.google.com/";
+  : "https://notebook.google.com/";
 await page.goto(target, { waitUntil: "domcontentloaded", timeout: 60_000 }).catch((error) => {
   console.warn(`ページを開けませんでした(手動でURLを入力してください): ${error.message}`);
 });

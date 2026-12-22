@@ -4,7 +4,7 @@ import type { DriverFailure, NotebookLmSession } from "./notebookLmDriver.js";
 
 // Phase3(notebookLmPipeline) と Phase4(notebookLmDeckRetrieval) で共有する定数・小道具。
 
-export const NBLM_SESSION_DOMAIN = "notebooklm.google.com";
+export const NBLM_SESSION_DOMAIN = "notebook.google.com";
 
 // timeout/unreachable でのドライバ再起動リトライ上限(初回含めた試行数ではなく追加リトライ数)。
 export const DRIVER_RESTART_RETRIES = 2;

@@ -58,11 +58,11 @@ export const NBLM_SELECTORS = {
 } as const;
 
 export function notebookUrl(notebookId: string): string {
-  return `https://notebooklm.google.com/notebook/${notebookId}`;
+  return `https://notebook.google.com/notebook/${notebookId}`;
 }
 
 export function artifactUrl(notebookId: string, artifactId: string): string {
-  return `https://notebooklm.google.com/notebook/${notebookId}/artifact/${artifactId}`;
+  return `https://notebook.google.com/notebook/${notebookId}/artifact/${artifactId}`;
 }
 
 /** スナップショット差分から新規 artifact を抽出する(純粋関数・テスト対象)。 */

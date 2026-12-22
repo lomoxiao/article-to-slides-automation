@@ -62,6 +62,6 @@ test("ARTIFACT_SNAPSHOT_SCRIPT is a callable IIFE expression (not a bare functio
 test("artifactUrl builds the shareable base URL", () => {
   assert.equal(
     artifactUrl(NOTEBOOK_ID, ARTIFACT_A),
-    `https://notebooklm.google.com/notebook/${NOTEBOOK_ID}/artifact/${ARTIFACT_A}`
+    `https://notebook.google.com/notebook/${NOTEBOOK_ID}/artifact/${ARTIFACT_A}`
   );
 });
