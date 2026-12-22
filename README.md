@@ -196,7 +196,7 @@ news-dashboard が毎朝書き出す材料（`.runtime/digest/YYYY-MM-DD.json`�
 
 ## 夜間の自動生成（受信箱の記事のスライド）
 
-`.env` で `NIGHTLY_SLIDES_ENABLED=true` にすると、常駐プロセスが毎晩 0〜5 時（日本時間）に、**その日に登録されて受信箱に残っている記事**のスライドを作ります。詳しくは `docs/nightly-slides.md`。
+`.env` で `NIGHTLY_SLIDES_ENABLED=true` にすると、常駐プロセスが毎晩 0〜6 時（日本時間）に、**その日に登録されて受信箱に残っている記事**のスライドを作ります。詳しくは `docs/nightly-slides.md`。
 
 - 対象：前日（0〜24 時）に登録され、3 行要約が付いている Web / YouTube の記事。本文が取れなかった記事・要約がまだの記事は外す
 - 一晩に `NIGHTLY_SLIDES_MAX` 本まで（既定 5）。作るのはスライドだけで、Viewer からの依頼と同じ順番待ちに並ぶ

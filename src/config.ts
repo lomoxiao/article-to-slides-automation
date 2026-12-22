@@ -200,7 +200,7 @@ const envSchema = z.object({
   ),
   NIGHTLY_SLIDES_END_HOUR_JST: z.preprocess(
     (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
-    z.coerce.number().int().min(1).max(24).default(5)
+    z.coerce.number().int().min(1).max(24).default(6)
   ),
   // 束(複数記事のまとめ)に入れられる記事数の上限。
   BUNDLE_MAX_MEMBERS: z.preprocess(
