@@ -155,10 +155,11 @@ async function runPlaywrightSourceSyncOnce(
       .map((item) => item.id)
       .filter((id): id is string => id !== null);
 
-    // コミックは押すたびに上限を消費するため再送リトライしない(triggerComic は押した後は必ず ok)。
+    // コミックは押すたびに上限を消費するため再送リトライしない。押した後の失敗は generation_failed で返り、
+    // 下の再起動ループの対象(timeout/unreachable)にならない。
     const triggered =
       config.manga.nblmGenerator === "comic"
-        ? await session.triggerComic()
+        ? await session.triggerComic(artifactsBefore)
         : await triggerStep3WithRetries(session, log);
     if (!triggered.ok) return { ok: false, failure: triggered.failure };
 

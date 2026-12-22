@@ -47,6 +47,22 @@ const GENERATING_TEXT = /(生成中|作成中|処理中|生成しています)/;
 const GENERATION_FAILED_TEXT = /(生成に失敗|生成エラー)/;
 /** Step3 トリガ後に新規デックが一度も現れない場合の再確認回数(初回チェック+この回数で打ち切り)。 */
 export const NEW_ARTIFACT_APPEAR_RETRIES = 3;
+/** コミック: 「生成」ボタンが有効になるまでの上限と、有効になってから押すまでの待ち。 */
+const COMIC_BUTTON_ENABLE_TIMEOUT_MS = 10_000;
+const COMIC_DIALOG_SETTLE_MS = 2_000;
+/** コミック: 押した後に新しい項目か生成中表示が出るまでの上限と確認間隔。 */
+const COMIC_ACCEPT_TIMEOUT_MS = 60_000;
+const COMIC_ACCEPT_POLL_MS = 2_000;
+
+export type ComicAcceptProbe = {
+  dialogOpen: boolean;
+  /** Studio パネル内の artifact-labels-<uuid> の UUID(artifact-library-item の外も含む)。 */
+  ids: string[];
+  /** Studio パネルに「…を生成しています」が出ているか。 */
+  generating: boolean;
+  /** スナックバー・アラート等の表示テキスト(上限到達などの検知用)。 */
+  messages: string[];
+};
 const UNAVAILABLE_TEXT = /現在、?回答できません/;
 
 export const NBLM_SOURCE_NAMES = ["step1-output", "step2-output"] as const;
@@ -129,6 +145,17 @@ export function checkComicPreconditions(
     return `ダイアログの対象ソース数(${count[1]})がソース一覧(${sources.length})と一致しません`;
   }
   return undefined;
+}
+
+/**
+ * 押下後の画面から、コミック生成が受け付けられたかを判定する(純粋関数・テスト対象)。
+ * 新しい artifact ID か生成中表示が出て、ダイアログが閉じていれば accepted。
+ */
+export function classifyComicAcceptance(beforeIds: string[], probe: ComicAcceptProbe): "accepted" | "not_yet" {
+  if (probe.dialogOpen) return "not_yet";
+  const before = new Set(beforeIds.map((id) => id.toLowerCase()));
+  const hasNew = probe.ids.some((id) => !before.has(id.toLowerCase()));
+  return hasNew || probe.generating ? "accepted" : "not_yet";
 }
 
 type OpenSessionInput = {
@@ -261,9 +288,10 @@ export class NotebookLmSession {
   /**
    * Studio のコミックタイルからダイアログを開き、ソース確認が通ったときだけ「生成」を1回押す。
    * 押す前の失敗は ui_mismatch で返す(押していないので上限は消費していない)。
-   * 押した後は何が起きても ok を返し、呼び出し側に再押下させない。
+   * 押した後は受付確認(waitForComicAccepted)の結果を返す。どちらの場合も押し直さない。
+   * beforeIds は押す前の Studio の artifact ID(新しい項目の出現判定に使う)。
    */
-  async triggerComic(): Promise<DriverResult<void>> {
+  async triggerComic(beforeIds: string[] = []): Promise<DriverResult<void>> {
     const gotoList = await this.gotoSourceList();
     if (!gotoList.ok) return gotoList;
 
@@ -308,15 +336,63 @@ export class NotebookLmSession {
       await this.page.keyboard.press("Escape").catch(() => {});
       return this.fail("ui_mismatch", "ダイアログの「生成」ボタンを1つに特定できません", "trigger-comic");
     }
+
+    // 2026-12-23 の通しの実行で、ダイアログ表示直後の押下が受け付けられず生成が始まらなかった。
+    // ボタンが有効になってからさらに落ち着くまで待ってから押す。
+    const enabled = await waitUntil(() => generate.isEnabled().catch(() => false), COMIC_BUTTON_ENABLE_TIMEOUT_MS, 500);
+    if (!enabled) {
+      await this.page.keyboard.press("Escape").catch(() => {});
+      return this.fail("ui_mismatch", "ダイアログの「生成」ボタンが有効になりません", "trigger-comic");
+    }
+    await sleep(COMIC_DIALOG_SETTLE_MS);
+
     try {
       await generate.click({ timeout: 10_000 });
+      this.log(`NotebookLM: コミックの「生成」を押しました (${dialogLabel})`);
     } catch {
-      // クリックが届いたか判別できない。再押下で二重消費しないよう、押した扱いで完成待ちに任せる。
-      this.log("NotebookLM: 「生成」クリックの完了を確認できませんでした(再押下はしません)");
-      return { ok: true, value: undefined };
+      // クリックが届いたか判別できない。押し直しはせず、受付確認に任せる。
+      this.log("NotebookLM: 「生成」クリックの完了を確認できませんでした(押し直しはしません)");
     }
-    this.log(`NotebookLM: コミックの「生成」を押しました (${dialogLabel})`);
-    return { ok: true, value: undefined };
+    return this.waitForComicAccepted(beforeIds);
+  }
+
+  /**
+   * 「生成」押下が受け付けられたか(新しい項目か生成中表示が出たか)を確かめる。
+   * 出なければ画面を撮って generation_failed で返す。呼び出し側は generation_failed で押し直さない。
+   */
+  async waitForComicAccepted(
+    beforeIds: string[],
+    options: { timeoutMs?: number; pollMs?: number } = {}
+  ): Promise<DriverResult<void>> {
+    const timeoutMs = options.timeoutMs ?? COMIC_ACCEPT_TIMEOUT_MS;
+    const pollMs = options.pollMs ?? COMIC_ACCEPT_POLL_MS;
+    const deadline = Date.now() + timeoutMs;
+    let probe: ComicAcceptProbe | undefined;
+    for (;;) {
+      probe = await this.probeComicAccept();
+      if (classifyComicAcceptance(beforeIds, probe) === "accepted") {
+        this.log("NotebookLM: コミック生成の開始を確認しました");
+        return { ok: true, value: undefined };
+      }
+      if (Date.now() >= deadline) break;
+      await sleep(pollMs);
+    }
+    const parts = [
+      `「生成」を押した後 ${Math.round(timeoutMs / 1000)} 秒以内にコミック生成が始まりませんでした(押し直しはしません)`,
+      probe?.dialogOpen ? "ダイアログが開いたまま" : "",
+      probe && probe.messages.length > 0 ? `画面のメッセージ: ${probe.messages.join(" / ").slice(0, 300)}` : ""
+    ].filter(Boolean);
+    return this.fail("generation_failed", parts.join("。"), "trigger-comic-accept");
+  }
+
+  private async probeComicAccept(): Promise<ComicAcceptProbe> {
+    try {
+      const probe = (await this.page.evaluate(COMIC_ACCEPT_PROBE_SCRIPT)) as ComicAcceptProbe | undefined;
+      if (probe) return probe;
+    } catch {
+      // 読み取れないときは未受付として扱い、タイムアウトまで再試行する。
+    }
+    return { dialogOpen: false, ids: [], generating: false, messages: [] };
   }
 
   /**
@@ -357,7 +433,9 @@ export class NotebookLmSession {
         return this.fail("nblm_unavailable", "NotebookLM が回答不能応答を返しました(現在、回答できません)", "deck-wait");
       }
 
-      if (candidates.length === 0) {
+      // コミックは生成中の項目から ID を取れないことがあるため、パネルの生成中表示も「出現済み」とみなす。
+      const generatingWithoutId = strict && snapshotResult.value.generating === true;
+      if (candidates.length === 0 && !generatingWithoutId) {
         emptyChecks += 1;
         if (emptyChecks > NEW_ARTIFACT_APPEAR_RETRIES) {
           return this.fail(
@@ -380,7 +458,7 @@ export class NotebookLmSession {
       }
 
       this.log(
-        candidates.length > 0
+        candidates.length > 0 || generatingWithoutId
           ? "NotebookLM: デック生成中。待機して再確認します"
           : `NotebookLM: 新規デック未出現。待機して再確認します (${emptyChecks}/${NEW_ARTIFACT_APPEAR_RETRIES})`
       );
@@ -588,6 +666,36 @@ export const SOURCE_CHECK_SCRIPT = `(() => {
   }
   return [...seen].map(([title, checked]) => ({ title, checked }));
 })()`;
+
+// コミック「生成」押下後の受付確認用。ID は artifact-library-item の外も拾う(生成直後の項目は構造が違うことがある)。
+export const COMIC_ACCEPT_PROBE_SCRIPT = `(() => {
+  const uuid = /artifact-labels-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+  const panel = document.querySelector("studio-panel") ?? document.body;
+  const ids = [...panel.querySelectorAll('[aria-labelledby^="artifact-labels-"]')]
+    .map((el) => (el.getAttribute("aria-labelledby") ?? "").match(uuid)?.[1])
+    .filter(Boolean);
+  const messages = [...document.querySelectorAll('mat-snack-bar-container, [role="alert"], [role="status"]')]
+    .map((el) => (el.textContent ?? "").trim().replace(/\\s+/g, " "))
+    .filter(Boolean)
+    .slice(0, 5);
+  const dialog = document.querySelector(${JSON.stringify(NBLM_SELECTORS.dialog)});
+  return {
+    dialogOpen: Boolean(dialog && dialog.getClientRects().length > 0),
+    ids: [...new Set(ids)],
+    generating: /生成しています/.test(panel.innerText ?? ""),
+    messages
+  };
+})()`;
+
+/** cond が true を返すまで intervalMs ごとに確かめる。timeoutMs 内に true にならなければ false。 */
+async function waitUntil(cond: () => Promise<boolean>, timeoutMs: number, intervalMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await cond()) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(intervalMs);
+  }
+}
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

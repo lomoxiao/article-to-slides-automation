@@ -35,7 +35,10 @@ async function makeJob(): Promise<MangaJob> {
 
 type TriggerResult = { ok: true; value: undefined } | { ok: false; failure: DriverFailure };
 
-function fakeSession(calls: { comic: number; chat: number }, triggerComic?: () => Promise<TriggerResult>) {
+function fakeSession(
+  calls: { comic: number; chat: number; beforeIds?: string[] },
+  triggerComic?: () => Promise<TriggerResult>
+) {
   const ok = async () => ({ ok: true as const, value: undefined });
   return {
     syncSources: ok,
@@ -43,8 +46,9 @@ function fakeSession(calls: { comic: number; chat: number }, triggerComic?: () =
       ok: true as const,
       value: { studioFound: true, items: [{ id: ARTIFACT_A, text: "既存コミック" }] }
     }),
-    triggerComic: async () => {
+    triggerComic: async (beforeIds: string[]) => {
       calls.comic += 1;
+      calls.beforeIds = beforeIds;
       return triggerComic ? triggerComic() : ok();
     },
     triggerStep3: async () => {
@@ -74,7 +78,36 @@ test("comic mode presses the comic tile once and never sends the chat trigger", 
   assert.equal(outcome.status, "executed");
   assert.equal(outcome.job.nblmPhase, "deck_wait");
   assert.deepEqual(outcome.job.nblmArtifactsBefore, [ARTIFACT_A]);
-  assert.deepEqual(calls, { comic: 1, chat: 0 });
+  assert.deepEqual(calls, { comic: 1, chat: 0, beforeIds: [ARTIFACT_A] });
+});
+
+test("comic mode does not reopen or press again when the press was not accepted", async () => {
+  const job = await makeJob();
+  const calls = { comic: 0, chat: 0 };
+  let opens = 0;
+  const outcome = await runNotebookLmSourceSync(
+    { job },
+    {
+      openSession: async () => {
+        opens += 1;
+        return {
+          ok: true,
+          value: fakeSession(calls, async () => ({
+            ok: false,
+            failure: { kind: "generation_failed", detail: "「生成」を押した後 60 秒以内にコミック生成が始まりませんでした" }
+          }))
+        };
+      },
+      recordExpired: noRecord,
+      notifyFallback: noNotify
+    }
+  );
+
+  assert.equal(outcome.status, "failed");
+  assert.equal(outcome.failureKind, "generation_failed");
+  assert.equal(outcome.job.nblmPhase, "failed");
+  assert.equal(opens, 1);
+  assert.equal(calls.comic, 1);
 });
 
 test("comic mode precondition failure neither retries nor falls back to claude --chrome", async () => {
@@ -111,7 +144,7 @@ test("comic mode precondition failure neither retries nor falls back to claude -
   assert.equal(outcome.failureKind, "ui_mismatch");
   assert.equal(outcome.job.nblmPhase, "failed");
   assert.equal(opens, 1);
-  assert.deepEqual(calls, { comic: 1, chat: 0 });
+  assert.deepEqual(calls, { comic: 1, chat: 0, beforeIds: [ARTIFACT_A] });
   assert.equal(legacy, 0);
   assert.equal(notified, 0);
 });

@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   ARTIFACT_SNAPSHOT_SCRIPT,
+  COMIC_ACCEPT_PROBE_SCRIPT,
   SOURCE_CHECK_SCRIPT,
   artifactUrl,
   checkComicPreconditions,
+  classifyComicAcceptance,
   classifyArtifactItem,
   diffNewArtifacts,
   isArtifactComplete
@@ -100,6 +102,22 @@ test("checkComicPreconditions passes only when all sources are checked and the d
   assert.match(checkComicPreconditions(sources.slice(1)) ?? "", /step1-output/);
   assert.match(checkComicPreconditions([{ title: "step1-output", checked: null }, sources[1]]) ?? "", /チェック/);
   assert.match(checkComicPreconditions([]) ?? "", /読み取れません/);
+});
+
+test("classifyComicAcceptance needs the dialog closed and a new item or generating label", () => {
+  const base = { dialogOpen: false, ids: [ARTIFACT_A], generating: false, messages: [] };
+
+  assert.equal(classifyComicAcceptance([ARTIFACT_A], base), "not_yet");
+  assert.equal(classifyComicAcceptance([ARTIFACT_A], { ...base, ids: [ARTIFACT_B, ARTIFACT_A] }), "accepted");
+  assert.equal(classifyComicAcceptance([ARTIFACT_A], { ...base, generating: true }), "accepted");
+  assert.equal(classifyComicAcceptance([ARTIFACT_A.toUpperCase()], base), "not_yet");
+  // ダイアログが開いたままなら、新しい項目が見えていても受付とみなさない。
+  assert.equal(classifyComicAcceptance([ARTIFACT_A], { ...base, dialogOpen: true, generating: true }), "not_yet");
+});
+
+test("COMIC_ACCEPT_PROBE_SCRIPT is a callable IIFE expression", () => {
+  assert.doesNotThrow(() => new Function(`return (${COMIC_ACCEPT_PROBE_SCRIPT})`));
+  assert.match(COMIC_ACCEPT_PROBE_SCRIPT.trimEnd(), /\)\(\)$/);
 });
 
 test("SOURCE_CHECK_SCRIPT is a callable IIFE expression", () => {
