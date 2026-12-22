@@ -67,3 +67,6 @@ try {
   const message = error instanceof Error ? error.message : String(error);
   fail(`生成に失敗しました: ${message}`);
 }
+
+// firebase-admin が接続を保持するため明示終了する
+process.exit(0);
