@@ -53,6 +53,9 @@ const COMIC_DIALOG_SETTLE_MS = 2_000;
 /** コミック: 押した後に新しい項目か生成中表示が出るまでの上限と確認間隔。 */
 const COMIC_ACCEPT_TIMEOUT_MS = 60_000;
 const COMIC_ACCEPT_POLL_MS = 2_000;
+/** reload(): ノートブック URL を開く回数(初回+ノートブック以外に着地したときの1回)。 */
+const RELOAD_ATTEMPTS = 2;
+const NOTEBOOK_PAGE_HOSTS = new Set(["notebook.google.com", "notebooklm.google.com"]);
 
 export type ComicAcceptProbe = {
   dialogOpen: boolean;
@@ -94,6 +97,19 @@ export const NBLM_SELECTORS = {
 
 export function notebookUrl(notebookId: string): string {
   return `https://notebook.google.com/notebook/${notebookId}`;
+}
+
+/** 開いているページが対象ノートブックの画面か(一覧ページ等でないか)を URL で判定する。 */
+export function isNotebookPage(url: string, notebookId: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      NOTEBOOK_PAGE_HOSTS.has(parsed.hostname) &&
+      parsed.pathname.toLowerCase().startsWith(`/notebook/${notebookId.toLowerCase()}`)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function artifactUrl(notebookId: string, artifactId: string): string {
@@ -468,18 +484,30 @@ export class NotebookLmSession {
     }
   }
 
-  /** ページを再読込し、ノートブック画面へ戻ったことを確認する(チャット再送リトライ用)。 */
+  /**
+   * ノートブックの URL を開き直し、ノートブック画面に戻ったことを確認する。
+   * page.reload() は 2026-12-23 の通しの実行で「マイ ノートブック」一覧に着地したため使わない。
+   * ノートブック以外のページが開いたら、もう一度だけ URL を開き直す。
+   */
   async reload(): Promise<DriverResult<void>> {
-    try {
-      await this.page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
-    } catch (error) {
-      return this.fail("unreachable", `ページ再読込に失敗: ${describeError(error)}`, "reload");
+    for (let attempt = 0; attempt < RELOAD_ATTEMPTS; attempt += 1) {
+      if (attempt > 0) {
+        this.log(`NotebookLM: ノートブック以外のページが開きました (${this.page.url()})。もう一度開き直します`);
+      }
+      try {
+        await this.page.goto(notebookUrl(this.notebookId), { waitUntil: "domcontentloaded", timeout: 60_000 });
+      } catch (error) {
+        return this.fail("unreachable", `ノートブックを開き直せません: ${describeError(error)}`, "reload");
+      }
+      const state = await waitForNotebookState(this.page);
+      if (state === "signed_out") {
+        return this.fail("signed_out", "開き直した後に Google 未ログインになりました", "reload");
+      }
+      if (state === "signed_in" && isNotebookPage(this.page.url(), this.notebookId)) {
+        return { ok: true, value: undefined };
+      }
     }
-    const state = await waitForNotebookState(this.page);
-    if (state !== "signed_in") {
-      return this.fail(state === "signed_out" ? "signed_out" : "ui_mismatch", "再読込後にノートブック画面へ戻れません", "reload");
-    }
-    return { ok: true, value: undefined };
+    return this.fail("ui_mismatch", `開き直してもノートブック画面に戻れません (${this.page.url()})`, "reload");
   }
 
   async close(): Promise<void> {

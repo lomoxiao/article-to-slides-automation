@@ -9,7 +9,8 @@ import {
   classifyComicAcceptance,
   classifyArtifactItem,
   diffNewArtifacts,
-  isArtifactComplete
+  isArtifactComplete,
+  isNotebookPage
 } from "./notebookLmDriver.js";
 
 const NOTEBOOK_ID = "0b7d8a1c-1111-4222-8333-444455556666";
@@ -123,6 +124,16 @@ test("COMIC_ACCEPT_PROBE_SCRIPT is a callable IIFE expression", () => {
 test("SOURCE_CHECK_SCRIPT is a callable IIFE expression", () => {
   assert.doesNotThrow(() => new Function(`return (${SOURCE_CHECK_SCRIPT})`));
   assert.match(SOURCE_CHECK_SCRIPT.trimEnd(), /\)\(\)$/);
+});
+
+test("isNotebookPage accepts only the target notebook, not the notebook list", () => {
+  assert.equal(isNotebookPage(`https://notebook.google.com/notebook/${NOTEBOOK_ID}`, NOTEBOOK_ID), true);
+  assert.equal(isNotebookPage(`https://notebook.google.com/notebook/${NOTEBOOK_ID}/artifact/${ARTIFACT_A}`, NOTEBOOK_ID), true);
+  assert.equal(isNotebookPage(`https://notebooklm.google.com/notebook/${NOTEBOOK_ID}?hl=ja`, NOTEBOOK_ID), true);
+  assert.equal(isNotebookPage("https://notebook.google.com/", NOTEBOOK_ID), false);
+  assert.equal(isNotebookPage(`https://notebook.google.com/notebook/${ARTIFACT_A}`, NOTEBOOK_ID), false);
+  assert.equal(isNotebookPage("https://accounts.google.com/ServiceLogin", NOTEBOOK_ID), false);
+  assert.equal(isNotebookPage("not a url", NOTEBOOK_ID), false);
 });
 
 test("artifactUrl builds the shareable base URL", () => {

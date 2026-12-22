@@ -108,7 +108,58 @@ test("strict wait keeps waiting while the panel shows generating without an iden
   assert.equal(result.value, artifactUrl(NOTEBOOK_ID, ARTIFACT_NEW));
 });
 
-type Probe = { dialogOpen: boolean; ids: string[]; generating: boolean; messages: string[] };
+/** goto のたびに landings を順に「着地先 URL」とする偽ページ。ノートブック UI 要素は常に見える扱い。 */
+async function makeReloadSession(landings: string[]) {
+  const jobDir = await mkdtemp(path.join(tmpdir(), "nblm-reload-test-"));
+  const gotos: string[] = [];
+  let current = "about:blank";
+  const fakePage = {
+    screenshot: async () => {
+      throw new Error("no browser in test");
+    },
+    goto: async (url: string) => {
+      gotos.push(url);
+      current = landings[Math.min(gotos.length - 1, landings.length - 1)];
+    },
+    url: () => current,
+    locator: () => ({ first: () => ({ isVisible: async () => true }) })
+  };
+  const session = new NotebookLmSession(null as never, fakePage as never, NOTEBOOK_ID, jobDir, () => {});
+  return { session, gotos };
+}
+
+const NOTEBOOK_PAGE = `https://notebook.google.com/notebook/${NOTEBOOK_ID}`;
+const LIST_PAGE = "https://notebook.google.com/";
+
+test("reload opens the notebook URL directly instead of reloading the current page", async () => {
+  const { session, gotos } = await makeReloadSession([NOTEBOOK_PAGE]);
+
+  const result = await session.reload();
+
+  assert.ok(result.ok);
+  assert.deepEqual(gotos, [NOTEBOOK_PAGE]);
+});
+
+test("reload opens the notebook URL once more when it lands on the notebook list", async () => {
+  const { session, gotos } = await makeReloadSession([LIST_PAGE, NOTEBOOK_PAGE]);
+
+  const result = await session.reload();
+
+  assert.ok(result.ok);
+  assert.deepEqual(gotos, [NOTEBOOK_PAGE, NOTEBOOK_PAGE]);
+});
+
+test("reload gives up as ui_mismatch after the second landing is still not the notebook", async () => {
+  const { session, gotos } = await makeReloadSession([LIST_PAGE, LIST_PAGE, NOTEBOOK_PAGE]);
+
+  const result = await session.reload();
+
+  assert.ok(!result.ok);
+  assert.equal(result.failure.kind, "ui_mismatch");
+  assert.equal(gotos.length, 2);
+});
+
+type Probe ={ dialogOpen: boolean; ids: string[]; generating: boolean; messages: string[] };
 
 async function makeAcceptSession(probes: Probe[]) {
   const { session } = await makeSession([empty]);
