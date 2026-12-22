@@ -130,6 +130,10 @@ const envSchema = z.object({
   // セレクタ不一致(ui_mismatch)時に claude --chrome 経路へフォールバックする。
   // "false"・"0"・空文字のいずれでも無効化できる。
   MANGA_NBLM_FALLBACK_CLAUDE_CHROME: envBool(true),
+  // Step3 の生成方式。chat=チャットで「ステップ３を実行して」(スライドデック)、
+  // comic=Studio のコミックタイルから生成。comic は生成1回ごとに日次上限を消費するため、
+  // 再送・再トリガ・claude --chrome フォールバックを行わない。
+  MANGA_NBLM_GENERATOR: z.enum(["chat", "comic"]).default("chat"),
   // --- 以下3つは claude --chrome フォールバック経路専用(旧 Phase4 の待機モデル) ---
   // Step3 トリガ後、生成完了を見込んで最初に待つ固定時間(約10分)。
   MANGA_DECK_INITIAL_WAIT_MS: z.coerce.number().int().positive().default(600_000),
@@ -287,6 +291,7 @@ export const config = {
     deckCompleteTimeoutMs: env.MANGA_DECK_COMPLETE_TIMEOUT_MS,
     nblmChatRetries: env.MANGA_NBLM_CHAT_RETRIES,
     nblmFallbackClaudeChrome: env.MANGA_NBLM_FALLBACK_CLAUDE_CHROME,
+    nblmGenerator: env.MANGA_NBLM_GENERATOR,
     deckInitialWaitMs: env.MANGA_DECK_INITIAL_WAIT_MS,
     deckRetryWaitMs: env.MANGA_DECK_RETRY_WAIT_MS,
     deckMaxRetries: env.MANGA_DECK_MAX_RETRIES,

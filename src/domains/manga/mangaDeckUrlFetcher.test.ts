@@ -12,7 +12,7 @@ import {
 const classify = (result: string) => classifyMangaDeckFetchResult(() => {}, result, "stdout.json");
 const notebookId = "665261fc-4ae2-4726-94af-9e91a170c1ba";
 const artifactId = "0efa6141-8217-4bea-8c7f-db0954a4e38f";
-const artifactUrl = `https://notebooklm.google.com/notebook/${notebookId}/artifact/${artifactId}`;
+const artifactUrl = `https://notebook.google.com/notebook/${notebookId}/artifact/${artifactId}`;
 
 test("classifies a fetched NotebookLM deck URL and strips query parameters", () => {
   assert.deepEqual(classify(`NBLM_DECK_URL: ${artifactUrl}?utm_source=test`), {
@@ -25,6 +25,13 @@ test("classifies a fetched NotebookLM deck URL and strips query parameters", () 
 test("rejects non-NotebookLM hosts and malformed artifact paths", () => {
   assert.equal(normalizeNotebookLmArtifactUrl(`https://example.com/notebook/${notebookId}/artifact/${artifactId}`), undefined);
   assert.equal(normalizeNotebookLmArtifactUrl("https://notebooklm.google.com/notebook/n/artifact/a"), undefined);
+});
+
+test("accepts legacy notebooklm.google.com deck URLs and rewrites them to the new host", () => {
+  assert.equal(
+    normalizeNotebookLmArtifactUrl(`https://notebooklm.google.com/notebook/${notebookId}/artifact/${artifactId}`),
+    artifactUrl
+  );
 });
 
 test("deck fetch prompt uses DOM IDs and prohibits clipboard and sharing operations", () => {

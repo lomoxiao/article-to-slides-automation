@@ -139,7 +139,7 @@ function buildPrompt(notebookName: string): string {
     "以下の手順を上から順に、正確に、指示された操作のみ実行してください。勝手なクリックや余計な操作は禁止です。",
     "",
     "手順:",
-    "1. https://notebooklm.google.com を開く。",
+    "1. https://notebook.google.com を開く。",
     `2. ノートブック一覧から「${notebookName}」という名前のノートブックを開く。`,
     "3. 左ペインのソース一覧から「step1-output」をクリックして、ソースガイドが表示されることを確認する",
     "   ※ 「クリックして Googleドライブと同期」などの更新操作が表示された場合はクリックして実行する",
