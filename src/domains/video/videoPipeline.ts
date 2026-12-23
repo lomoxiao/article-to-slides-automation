@@ -8,7 +8,9 @@ import { ingestArticle } from "../ingest/ingestArticle.js";
 import { calculateCaptionTimeline, findLongCaption, findShortCaptionMerge, splitCaptionText, type CaptionPhraseTiming } from "./captionTiming.js";
 import { createHyperframesProject } from "./composition.js";
 import { checkProject, HyperframesProjectValidationError, lintProject, renderProject, snapshotProject } from "./hyperframesCli.js";
-import { getNarrationProvider } from "./narrationProvider.js";
+import { getSceneNarrator, kokoroProvider, type GeminiSceneNarrator } from "./narrationProvider.js";
+import { concatWavs } from "./geminiNarration.js";
+import { splitSceneAudio } from "./sceneNarration.js";
 import { generateMotionPlan } from "./motionPlan.js";
 import { createBasicMotionPlan, motionPlanSchema, validateMotionPlanContract, type MotionPlan } from "./motionTypes.js";
 import { assertVideoBrowserReady } from "./preflightState.js";
@@ -42,7 +44,8 @@ export function isCheckpointVersionCompatible(step: string, actualVersion: numbe
   return (actualVersion ?? 1) === checkpointVersionForStep(step);
 }
 
-type PhraseAudio = CaptionPhraseTiming & { rawPath: string };
+// sliced: 場面単位で合成した音声の一部。結合・分割は合成し直さず、音声の切り貼りで行う。
+type PhraseAudio = CaptionPhraseTiming & { rawPath: string; sliced?: boolean };
 type CaptionAudioState = {
   captions: CaptionCue[];
   sceneDurations: number[];
@@ -141,8 +144,9 @@ export async function generateVideoLocally(
   if (checkpointState) {
     audioState = checkpointState;
   } else {
-    let groups = await synthesizeCaptionGroups(job, plan);
-    groups = await mergeShortPhrases(job, groups, 1);
+    let narrated = await synthesizeNarration(job, plan, getSceneNarrator(), logger);
+    job = narrated.job;
+    let groups = await mergeShortPhrases(job, narrated.groups, 1);
     let total = sumPhraseDurations(groups);
 
     if (shouldRecoverNarration(total, job.durationRecoveryAttempted)) {
@@ -161,8 +165,9 @@ export async function generateVideoLocally(
         plan = recoveredPlan;
         await savePlan(job, plan);
         await writeCheckpoint(job, "plan", [planPath]);
-        groups = await synthesizeCaptionGroups(job, plan);
-        groups = await mergeShortPhrases(job, groups, 1);
+        narrated = await synthesizeNarration(job, plan, narrated.narrator, logger);
+        job = narrated.job;
+        groups = await mergeShortPhrases(job, narrated.groups, 1);
         total = sumPhraseDurations(groups);
       }
     }
@@ -271,6 +276,61 @@ export async function uploadVideoOutputs(initialJob: VideoJob): Promise<{ job: V
   return { job, url: mp4.webViewLink ?? `https://drive.google.com/file/d/${fileId}/view` };
 }
 
+type NarrationResult = { job: VideoJob; groups: PhraseAudio[][]; narrator: GeminiSceneNarrator | undefined };
+
+async function synthesizeNarration(
+  job: VideoJob,
+  plan: VideoPlan,
+  narrator: GeminiSceneNarrator | undefined,
+  logger: (message: string) => void
+): Promise<NarrationResult> {
+  let ttsFallbackReason = job.ttsFallbackReason;
+  if (narrator) {
+    try {
+      const groups = await synthesizeSceneGroups(job, plan, narrator);
+      const ttsUsed = { provider: narrator.id, model: narrator.model, voice: narrator.voice };
+      return { job: await updateVideoJob(job, { ttsUsed, ttsFallbackReason: undefined }), groups, narrator };
+    } catch (error) {
+      ttsFallbackReason = (error instanceof Error ? error.message : String(error)).slice(0, 2_000);
+      logger(`[video] ${job.id}: Gemini narration failed, using ${kokoroProvider.id} for the whole video: ${ttsFallbackReason}`);
+    }
+  }
+  const groups = await synthesizeCaptionGroups(job, plan);
+  const ttsUsed = { provider: kokoroProvider.id, voice: config.video.ttsVoice };
+  return { job: await updateVideoJob(job, { ttsUsed, ttsFallbackReason }), groups, narrator: undefined };
+}
+
+async function synthesizeSceneGroups(job: VideoJob, plan: VideoPlan, narrator: GeminiSceneNarrator): Promise<PhraseAudio[][]> {
+  const wavs = await narrator.synthesizeScenes(plan.scenes.map((scene) => scene.captionPhrases.join("")));
+  const groups: PhraseAudio[][] = [];
+  for (const [sceneIndex, wav] of wavs.entries()) {
+    await writeFile(path.join(job.jobDir, "audio", `scene-${String(sceneIndex + 1).padStart(2, "0")}.gemini.wav`), wav);
+    const phrases = plan.scenes[sceneIndex].captionPhrases;
+    const group: PhraseAudio[] = [];
+    for (const [phraseIndex, audio] of splitSceneAudio(wav, phrases).entries()) {
+      group.push(await writeSlice(job, sceneIndex, phraseIndex, phrases[phraseIndex], "raw", audio));
+    }
+    groups.push(group);
+  }
+  return groups;
+}
+
+async function writeSlice(
+  job: VideoJob, sceneIndex: number, phraseIndex: number, text: string, suffix: string, audio: Buffer
+): Promise<PhraseAudio> {
+  const rawPath = phraseAudioPath(job, sceneIndex, phraseIndex, suffix);
+  await writeFile(rawPath, audio);
+  return { text, rawPath, durationSec: await probeDuration(rawPath), sliced: true };
+}
+
+function phraseAudioPath(job: VideoJob, sceneIndex: number, phraseIndex: number, suffix: string): string {
+  return path.join(
+    job.jobDir,
+    "audio",
+    `scene-${String(sceneIndex + 1).padStart(2, "0")}-cue-${String(phraseIndex + 1).padStart(2, "0")}.${suffix}.wav`
+  );
+}
+
 async function synthesizeCaptionGroups(job: VideoJob, plan: VideoPlan): Promise<PhraseAudio[][]> {
   const groups: PhraseAudio[][] = [];
   for (let sceneIndex = 0; sceneIndex < plan.scenes.length; sceneIndex += 1) {
@@ -290,11 +350,10 @@ async function synthesizePhrase(
   text: string,
   suffix: string
 ): Promise<PhraseAudio> {
-  const stem = `scene-${String(sceneIndex + 1).padStart(2, "0")}-cue-${String(phraseIndex + 1).padStart(2, "0")}.${suffix}`;
-  const textPath = path.join(job.jobDir, "audio", `${stem}.txt`);
-  const rawPath = path.join(job.jobDir, "audio", `${stem}.wav`);
+  const rawPath = phraseAudioPath(job, sceneIndex, phraseIndex, suffix);
+  const textPath = rawPath.replace(/\.wav$/, ".txt");
   await writeFile(textPath, text, "utf8");
-  await getNarrationProvider().synthesize({ textFile: textPath, outputPath: rawPath });
+  await kokoroProvider.synthesize({ textFile: textPath, outputPath: rawPath });
   return { text, rawPath, durationSec: await probeDuration(rawPath) };
 }
 
@@ -318,8 +377,12 @@ async function mergeFirstShortPhrase(
     const pair = findShortCaptionMerge(groups[sceneIndex], tempoFactor);
     if (!pair) continue;
     const [from, to] = pair;
-    const mergedText = groups[sceneIndex].slice(from, to + 1).map((phrase) => phrase.text).join("");
-    const merged = await synthesizePhrase(job, sceneIndex, from, mergedText, `merge-${pass + 1}`);
+    const sources = groups[sceneIndex].slice(from, to + 1);
+    const mergedText = sources.map((phrase) => phrase.text).join("");
+    const suffix = `merge-${pass + 1}-${tempoFactor.toFixed(3)}`;
+    const merged = sources.every((phrase) => phrase.sliced)
+      ? await writeSlice(job, sceneIndex, from, mergedText, suffix, concatWavs(await Promise.all(sources.map((phrase) => readFile(phrase.rawPath)))))
+      : await synthesizePhrase(job, sceneIndex, from, mergedText, suffix);
     const next = groups.map((group) => [...group]);
     next[sceneIndex].splice(from, to - from + 1, merged);
     return next;
@@ -339,8 +402,13 @@ async function splitFirstLongPhrase(
     const parts = splitCaptionText(groups[sceneIndex][index].text);
     if (!parts) return undefined;
     const replacements: PhraseAudio[] = [];
+    const { rawPath, sliced } = groups[sceneIndex][index];
+    const slices = sliced ? splitSceneAudio(await readFile(rawPath), parts) : undefined;
     for (const [part, text] of parts.entries()) {
-      replacements.push(await synthesizePhrase(job, sceneIndex, index, text, `split-${pass + 1}-${part + 1}`));
+      const suffix = `split-${pass + 1}-${part + 1}`;
+      replacements.push(slices
+        ? await writeSlice(job, sceneIndex, index, text, suffix, slices[part])
+        : await synthesizePhrase(job, sceneIndex, index, text, suffix));
     }
     const next = groups.map((group) => [...group]);
     next[sceneIndex].splice(index, 1, ...replacements);
@@ -500,7 +568,12 @@ async function writeManifest(
     sourceUrl: job.url,
     inputHash: job.inputHash,
     hyperframesVersion: "0.7.87",
-    tts: { provider: getNarrationProvider().id, voice: config.video.ttsVoice, speed: config.video.ttsSpeed, language: "ja" },
+    tts: {
+      ...(job.ttsUsed ?? { provider: kokoroProvider.id, voice: config.video.ttsVoice }),
+      ...(job.ttsUsed?.model ? {} : { speed: config.video.ttsSpeed }),
+      language: "ja",
+      fallbackReason: job.ttsFallbackReason
+    },
     captions: {
       source: "tts-phrases",
       cuesFile: "captions.json",

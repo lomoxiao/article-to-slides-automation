@@ -39,5 +39,6 @@
 
 - API キーはヘッダーにだけ載せる。URL・ログ・エラー・Firebase には出さない（エラー文からも念のため取り除く）。
 - Gemini が失敗したとき、1 日の上限（`GEMINI_TTS_MAX_CHARS_PER_DAY`）を超えるときは Kokoro で作る。
+- 動画のナレーションは場面ごとに合成し、声の間（ま）で字幕の句に分ける（`src/domains/video/sceneNarration.ts`）。1 場面でも失敗したら動画全体を Kokoro で作る。
 - 使った文字数は `.runtime/tts-usage.json` に JST の日付ごとに記録する（直近 14 日分）。
 - どちらで作ったかは `/articles/{記事ID}/audio/provider` に残る（`gemini-tts` / `kokoro-misaki-ja`）。

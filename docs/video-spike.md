@@ -3,9 +3,9 @@
 ## 採用構成
 
 - HyperFramesは`0.7.87`へ固定し、映像の`lint`、`check --strict`、`snapshot`、`render`とブラウザ管理に使用する。
-- 日本語音声はKokoro-82M＋Misaki日本語フロントエンド＋UniDicをローカル実行する。
-- 字幕は音声認識を使わず、VideoPlanの`captionPhrases`を個別にTTSし、変換後WAVの実測時間から生成する。
-- 外部画像、CDN、外部フォント、クラウドTTS、クラウドレンダリングは使用しない。
+- 日本語音声は、`TTS_PROVIDER=gemini`ならGemini TTSで場面単位に合成する。それ以外と、Geminiで作れなかったときはKokoro-82M＋Misaki日本語フロントエンド＋UniDicをローカル実行する（字幕の句ごとに合成）。
+- 字幕は音声認識を使わず、VideoPlanの`captionPhrases`を個別にTTSし、変換後WAVの実測時間から生成する。Geminiの場合は、場面の音声を声の間で句に分けた長さを使い、結合・分割も再TTSせず音声の切り貼りで行う。
+- 外部画像、CDN、外部フォント、クラウドレンダリングは使用しない。
 
 ## 字幕と時間契約
 

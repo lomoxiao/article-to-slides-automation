@@ -18,7 +18,7 @@ import {
   type FetchLike,
   type GeminiTtsSettings
 } from "./geminiNarration.js";
-import { GeminiNarrationProvider, type NarrationProvider } from "./narrationProvider.js";
+import { GeminiNarrationProvider, GeminiSceneNarrator, type NarrationProvider } from "./narrationProvider.js";
 
 const KEY = "test-key-should-never-leak";
 const settings: GeminiTtsSettings = { apiKey: KEY, model: "gemini-3.8-flash-lite-tts", voice: "Kore", style: "calm", timeoutMs: 5000 };
@@ -154,4 +154,41 @@ test("切り替え: 1日の上限を超えるなら Gemini を呼ばずに Kokor
   assert.deepEqual(await setup.provider.synthesize(setup.input), { providerId: "kokoro-misaki-ja" });
   assert.equal(setup.calls.length, 0);
   assert.match(setup.logs[0] ?? "", /daily limit/);
+});
+
+function sceneNarrator(responses: Parameters<typeof fakeFetch>[0], usage: Record<string, number> = {}) {
+  let stored = usage;
+  const logs: string[] = [];
+  const { fetchImpl, calls } = fakeFetch(responses);
+  const narrator = new GeminiSceneNarrator({
+    settings,
+    maxCharsPerDay: 20000,
+    fetchImpl,
+    usage: { read: async () => stored, write: async (next) => { stored = next; } },
+    now: () => new Date("2026-11-18T03:00:00Z"),
+    log: (message) => logs.push(message)
+  });
+  return { narrator, calls, logs, usage: () => stored };
+}
+
+test("動画: 場面ごとに 1 回ずつ合成し、使った文字数を記録する", async () => {
+  const setup = sceneNarrator([{ body: okResponse(wav([1])) }, { body: okResponse(wav([2])) }]);
+  assert.equal((await setup.narrator.synthesizeScenes(["一場面目。", "二場面目です。"])).length, 2);
+  assert.equal(setup.calls.length, 2);
+  assert.equal(setup.usage()["2026-11-18"], 12);
+});
+
+test("動画: 失敗した場面は 1 回だけやり直し、だめなら例外にする(成功分は記録)", async () => {
+  const recovered = sceneNarrator([{ ok: false, status: 503, body: `busy ${KEY}` }, { body: okResponse(wav([1])) }]);
+  assert.equal((await recovered.narrator.synthesizeScenes(["一場面目。"])).length, 1);
+  assert.ok(recovered.logs.every((line) => !line.includes(KEY)));
+  const failed = sceneNarrator([{ body: okResponse(wav([1])) }, { ok: false, status: 500, body: "x" }, { ok: false, status: 500, body: "x" }]);
+  await assert.rejects(failed.narrator.synthesizeScenes(["一場面目。", "二場面目です。"]), /HTTP 500/);
+  assert.equal(failed.usage()["2026-11-18"], 5);
+});
+
+test("動画: 全場面の合計が 1 日の上限を超えるなら、1 回も呼ばない", async () => {
+  const setup = sceneNarrator([], { "2026-11-18": 19990 });
+  await assert.rejects(setup.narrator.synthesizeScenes(["一場面目。", "二場面目です。"]), /daily limit/);
+  assert.equal(setup.calls.length, 0);
 });

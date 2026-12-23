@@ -205,10 +205,11 @@ news-dashboard が毎朝書き出す材料（`.runtime/digest/YYYY-MM-DD.json`�
 
 ## 音声の合成方法（Kokoro / Gemini TTS）
 
-1日のまとめ・束などの音声は、既定では PC 内の Kokoro で作ります。`.env` で `TTS_PROVIDER=gemini` と `GEMINI_API_KEY` を設定すると Gemini TTS で作ります。
+1日のまとめ・束などの音声と60秒動画のナレーションは、既定では PC 内の Kokoro で作ります。`.env` で `TTS_PROVIDER=gemini` と `GEMINI_API_KEY` を設定すると Gemini TTS で作ります。
 
 - Gemini が失敗したとき、1日の上限（`GEMINI_TTS_MAX_CHARS_PER_DAY`）を超えるときは、自動で Kokoro に切り替えます。
-- 動画のナレーションは、`GEMINI_TTS_SCOPE=all` にしない限り Kokoro のままです。
+- 動画のナレーションも同じモデル・声・話し方で作ります。Kokoro のままにするときは `GEMINI_TTS_SCOPE=audio` にします。
+- 動画は途中で声が変わらないように、1場面でも Gemini で作れなければ動画全体を Kokoro で作ります（理由は `manifest.json` の `tts.fallbackReason`）。
 - どちらで作ったかは `/articles/{記事ID}/audio/provider` に残ります。
 - API の形と確認日は [docs/gemini-tts-notes.md](docs/gemini-tts-notes.md)。Gemini API は従量課金になり得ます。
 

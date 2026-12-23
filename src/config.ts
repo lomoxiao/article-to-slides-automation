@@ -82,10 +82,10 @@ const envSchema = z.object({
     (v) => (typeof v === "string" ? v.trim() : undefined),
     z.string().max(200).default("calm, clear and natural, like a Japanese news briefing")
   ),
-  // gemini を使う範囲。audio = 1日のまとめ・束などの音声だけ / all = 動画のナレーションも
+  // gemini を使う範囲。all = 動画のナレーションも(既定) / audio = 1日のまとめ・束などの音声だけ
   GEMINI_TTS_SCOPE: z.preprocess(
     (v) => (typeof v === "string" && v.trim() !== "" ? v.trim().toLowerCase() : undefined),
-    z.enum(["audio", "all"]).default("audio")
+    z.enum(["audio", "all"]).default("all")
   ),
   // 1日(JST)に Gemini へ送る文字数の上限。超えたら Kokoro で作る
   GEMINI_TTS_MAX_CHARS_PER_DAY: z.preprocess(

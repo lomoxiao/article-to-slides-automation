@@ -8,6 +8,7 @@ import {
   addUsage,
   fileUsageStore,
   jstDate,
+  synthesizeChunk,
   synthesizeWithGemini,
   withinDailyLimit,
   type FetchLike,
@@ -109,30 +110,71 @@ export class GeminiNarrationProvider implements NarrationProvider {
   }
 }
 
+export type SceneNarratorDeps = Omit<GeminiNarrationDeps, "fallback">;
+
+/**
+ * 動画のナレーションを場面ごとに Gemini で合成する。途中で声が変わらないように、
+ * 1 場面でも作れなければ例外にし、控えへの切り替えは動画全体の単位で呼び出し側が行う。
+ */
+export class GeminiSceneNarrator {
+  readonly id = GEMINI_TTS_PROVIDER_ID;
+
+  constructor(private readonly deps: SceneNarratorDeps) {}
+
+  get model(): string {
+    return this.deps.settings.model;
+  }
+
+  get voice(): string {
+    return this.deps.settings.voice;
+  }
+
+  async synthesizeScenes(texts: string[]): Promise<Buffer[]> {
+    const today = jstDate(this.deps.now());
+    const total = texts.reduce((sum, text) => sum + text.length, 0);
+    const usage = await this.deps.usage.read();
+    if (!withinDailyLimit(usage, today, total, this.deps.maxCharsPerDay)) {
+      throw new Error(`Gemini TTS daily limit reached (${usage[today] ?? 0}/${this.deps.maxCharsPerDay} chars)`);
+    }
+    const wavs: Buffer[] = [];
+    let sent = 0;
+    try {
+      for (const text of texts) {
+        wavs.push(await this.synthesizeWithRetry(text));
+        sent += text.length;
+      }
+    } finally {
+      if (sent > 0) await this.deps.usage.write(addUsage(await this.deps.usage.read(), today, sent)).catch(() => {});
+    }
+    return wavs;
+  }
+
+  private async synthesizeWithRetry(text: string): Promise<Buffer> {
+    try {
+      return await synthesizeChunk(text, this.deps.settings, this.deps.fetchImpl);
+    } catch (error) {
+      this.deps.log(`scene failed; retrying once: ${error instanceof Error ? error.message : String(error)}`);
+      return synthesizeChunk(text, this.deps.settings, this.deps.fetchImpl);
+    }
+  }
+}
+
 // HyperFrames remains the video renderer, but its generic eSpeak-based TTS path is intentionally unused.
-const kokoroProvider: NarrationProvider = new KokoroMisakiJaNarrationProvider();
+export const kokoroProvider: NarrationProvider = new KokoroMisakiJaNarrationProvider();
 let geminiProvider: NarrationProvider | undefined;
 let warnedMissingKey = false;
 
-export type NarrationPurpose = "audio" | "video";
-
-/**
- * 合成方法を選ぶ。TTS_PROVIDER=gemini かつ API キーがあり、用途が GEMINI_TTS_SCOPE の範囲なら Gemini
- * (失敗時は Kokoro に切り替わる)。それ以外は Kokoro。
- * purpose: audio = 1日のまとめ・束などの音声 / video = 動画のナレーション(既定)
- */
-export function getNarrationProvider(purpose: NarrationPurpose = "video"): NarrationProvider {
+function geminiDeps(): SceneNarratorDeps | undefined {
   const tts = config.tts;
-  if (tts.provider !== "gemini") return kokoroProvider;
-  if (purpose === "video" && tts.gemini.scope !== "all") return kokoroProvider;
+  if (tts.provider !== "gemini") return undefined;
   if (!tts.gemini.apiKey) {
     if (!warnedMissingKey) {
       console.warn("[tts] TTS_PROVIDER=gemini but GEMINI_API_KEY is not set; using Kokoro");
       warnedMissingKey = true;
     }
-    return kokoroProvider;
+    return undefined;
   }
-  geminiProvider ??= new GeminiNarrationProvider({
+  return {
     settings: {
       apiKey: tts.gemini.apiKey,
       model: tts.gemini.model,
@@ -143,9 +185,25 @@ export function getNarrationProvider(purpose: NarrationPurpose = "video"): Narra
     maxCharsPerDay: tts.gemini.maxCharsPerDay,
     fetchImpl: (url, init) => fetch(url, init),
     usage: fileUsageStore(path.resolve(".runtime", "tts-usage.json")),
-    fallback: kokoroProvider,
     now: () => new Date(),
     log: (message) => console.warn(`[tts] gemini ${message}`)
-  });
+  };
+}
+
+/**
+ * 1日のまとめ・束などの音声の合成方法。TTS_PROVIDER=gemini かつ API キーがあれば Gemini
+ * (失敗時は Kokoro に切り替わる)。それ以外は Kokoro。
+ */
+export function getNarrationProvider(): NarrationProvider {
+  const deps = geminiDeps();
+  if (!deps) return kokoroProvider;
+  geminiProvider ??= new GeminiNarrationProvider({ ...deps, fallback: kokoroProvider });
   return geminiProvider;
+}
+
+/** 動画のナレーションを Gemini で作るときだけ返す。undefined なら Kokoro で句ごとに作る。 */
+export function getSceneNarrator(): GeminiSceneNarrator | undefined {
+  if (config.tts.gemini.scope !== "all") return undefined;
+  const deps = geminiDeps();
+  return deps && new GeminiSceneNarrator(deps);
 }

@@ -3,7 +3,7 @@ import path from "node:path";
 import { calculateCaptionTimeline, type CaptionPhraseTiming } from "../domains/video/captionTiming.js";
 import { createHyperframesProject } from "../domains/video/composition.js";
 import { checkProject, lintProject, renderProject, snapshotProject } from "../domains/video/hyperframesCli.js";
-import { getNarrationProvider } from "../domains/video/narrationProvider.js";
+import { kokoroProvider } from "../domains/video/narrationProvider.js";
 import { assertRichMotionSmokeTextPreserved, createRichMotionSmokePlan } from "../domains/video/richMotionSmokeFixture.js";
 import { mixProgramAudio } from "../domains/video/programAudio.js";
 import { applyAtempo, concatWavFiles, probeDuration, validateFinalVideo } from "../domains/video/media.js";
@@ -82,7 +82,7 @@ const plan = videoPlanSchema.parse({
 const motionPlan = createRichMotionSmokePlan(plan);
 await writeFile(path.join(root, "motionPlan.json"), JSON.stringify(motionPlan, null, 2) + "\n", "utf8");
 
-const provider = getNarrationProvider();
+const provider = kokoroProvider;
 const rawGroups: Array<Array<CaptionPhraseTiming & { path: string }>> = [];
 for (let sceneIndex = 0; sceneIndex < plan.scenes.length; sceneIndex += 1) {
   const group: Array<CaptionPhraseTiming & { path: string }> = [];
