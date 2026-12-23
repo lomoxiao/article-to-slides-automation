@@ -13,6 +13,20 @@ async function run(command: string, args: string[], timeoutMs = 600_000): Promis
   return result.stdout;
 }
 
+export async function runFfmpeg(args: string[]): Promise<string> {
+  const result = await spawnCli("ffmpeg", ["-hide_banner", "-nostdin", ...args], { timeoutMs: 600_000, killTree: true, shell: false });
+  if (result.exitCode !== 0) throw new Error(`ffmpeg failed: ${result.stderr.trim().slice(-2_000)}`);
+  return result.stderr;
+}
+
+export async function measureLoudness(filePath: string): Promise<{ integratedLufs: number; truePeakDb: number }> {
+  const output = await runFfmpeg(["-i", filePath, "-map", "0:a:0", "-af", "loudnorm=print_format=json", "-f", "null", "-"]);
+  const report = JSON.parse(output.slice(output.lastIndexOf("{"), output.lastIndexOf("}") + 1)) as { input_i: string; input_tp: string };
+  const loudness = { integratedLufs: Number(report.input_i), truePeakDb: Number(report.input_tp) };
+  if (!Number.isFinite(loudness.integratedLufs) || !Number.isFinite(loudness.truePeakDb)) throw new Error(`Cannot measure loudness: ${filePath}`);
+  return loudness;
+}
+
 export async function probeMedia(filePath: string): Promise<ProbeResult> {
   const output = await run("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-show_streams", "-of", "json", filePath]);
   return JSON.parse(output) as ProbeResult;

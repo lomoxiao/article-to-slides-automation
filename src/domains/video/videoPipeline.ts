@@ -5,7 +5,7 @@ import archiver from "archiver";
 import { config } from "../../config.js";
 import { upsertDriveBinary } from "../../shared/driveBinaryUploader.js";
 import { ingestArticle } from "../ingest/ingestArticle.js";
-import { calculateCaptionTimeline, findShortCaptionMerge, type CaptionPhraseTiming } from "./captionTiming.js";
+import { calculateCaptionTimeline, findLongCaption, findShortCaptionMerge, splitCaptionText, type CaptionPhraseTiming } from "./captionTiming.js";
 import { createHyperframesProject } from "./composition.js";
 import { checkProject, HyperframesProjectValidationError, lintProject, renderProject, snapshotProject } from "./hyperframesCli.js";
 import { getNarrationProvider } from "./narrationProvider.js";
@@ -13,6 +13,7 @@ import { generateMotionPlan } from "./motionPlan.js";
 import { createBasicMotionPlan, motionPlanSchema, validateMotionPlanContract, type MotionPlan } from "./motionTypes.js";
 import { assertVideoBrowserReady } from "./preflightState.js";
 import { applyAtempo, concatWavFiles, probeDuration, validateFinalVideo } from "./media.js";
+import { mixProgramAudio } from "./programAudio.js";
 import { generateVideoPlan, targetNarrationCharacters } from "./videoPlan.js";
 import { updateVideoJob } from "./videoJobStore.js";
 import {
@@ -148,22 +149,30 @@ export async function generateVideoLocally(
       job = await updateVideoJob(job, { durationRecoveryAttempted: true });
       const targetCharacters = targetNarrationCharacters(plan, total);
       logger(`[video] ${job.id}: duration recovery ${total.toFixed(2)}s -> target ${targetCharacters} chars`);
-      plan = await generateVideoPlan({
+      const recoveredPlan = await generateVideoPlan({
         source: source.text, title: source.title, audience: job.audience, focus: job.focus, jobDir: job.jobDir,
         targetCharacters, previousPlan: plan
+      }).catch((error: unknown) => {
+        calculateTempoFactor(total);
+        logger(`[video] ${job.id}: duration recovery failed, using tempo only: ${error instanceof Error ? error.message : String(error)}`);
+        return undefined;
       });
-      await savePlan(job, plan);
-      await writeCheckpoint(job, "plan", [planPath]);
-      groups = await synthesizeCaptionGroups(job, plan);
-      groups = await mergeShortPhrases(job, groups, 1);
-      total = sumPhraseDurations(groups);
+      if (recoveredPlan) {
+        plan = recoveredPlan;
+        await savePlan(job, plan);
+        await writeCheckpoint(job, "plan", [planPath]);
+        groups = await synthesizeCaptionGroups(job, plan);
+        groups = await mergeShortPhrases(job, groups, 1);
+        total = sumPhraseDurations(groups);
+      }
     }
 
     let tempoFactor = calculateTempoFactor(total);
-    for (let pass = 0; pass < 8; pass += 1) {
-      const merged = await mergeFirstShortPhrase(job, groups, tempoFactor, pass);
-      if (!merged) break;
-      groups = merged;
+    for (let pass = 0; pass < 16; pass += 1) {
+      const adjusted = await mergeFirstShortPhrase(job, groups, tempoFactor, pass)
+        ?? await splitFirstLongPhrase(job, groups, tempoFactor, pass);
+      if (!adjusted) break;
+      groups = adjusted;
       total = sumPhraseDurations(groups);
       tempoFactor = calculateTempoFactor(total);
     }
@@ -193,9 +202,14 @@ export async function generateVideoLocally(
   });
   await onProgress?.(job, "MP4をレンダリングしています");
   const projectDir = path.join(job.jobDir, "project");
+  const programPath = path.join(job.jobDir, "audio", "program.wav");
+  const loudness = await mixProgramAudio({
+    narrationPath, outputPath: programPath, sceneDurations: audioState.sceneDurations, bgm: config.video.bgmEnabled
+  });
+  logger(`[video] ${job.id}: program audio ${loudness.integratedLufs} LUFS / ${loudness.truePeakDb} dBTP`);
   let composition = await createHyperframesProject({
     projectDir, plan, motionPlan, sceneDurations: audioState.sceneDurations,
-    captions: audioState.captions, narrationPath
+    captions: audioState.captions, narrationPath: programPath
   });
   logger(`[video] ${job.id}: lint/check/snapshot/render (${job.motionModeUsed})`);
   try {
@@ -210,7 +224,7 @@ export async function generateVideoLocally(
     job = await updateVideoJob(job, { motionModeUsed: "basic", motionFallbackReason });
     composition = await createHyperframesProject({
       projectDir, plan, motionPlan, sceneDurations: audioState.sceneDurations,
-      captions: audioState.captions, narrationPath
+      captions: audioState.captions, narrationPath: programPath
     });
     await lintProject(projectDir);
     await checkProject(projectDir, composition.inspectionTimes);
@@ -308,6 +322,28 @@ async function mergeFirstShortPhrase(
     const merged = await synthesizePhrase(job, sceneIndex, from, mergedText, `merge-${pass + 1}`);
     const next = groups.map((group) => [...group]);
     next[sceneIndex].splice(from, to - from + 1, merged);
+    return next;
+  }
+  return undefined;
+}
+
+async function splitFirstLongPhrase(
+  job: VideoJob,
+  groups: PhraseAudio[][],
+  tempoFactor: number,
+  pass: number
+): Promise<PhraseAudio[][] | undefined> {
+  for (let sceneIndex = 0; sceneIndex < groups.length; sceneIndex += 1) {
+    const index = findLongCaption(groups[sceneIndex], tempoFactor);
+    if (index === undefined) continue;
+    const parts = splitCaptionText(groups[sceneIndex][index].text);
+    if (!parts) return undefined;
+    const replacements: PhraseAudio[] = [];
+    for (const [part, text] of parts.entries()) {
+      replacements.push(await synthesizePhrase(job, sceneIndex, index, text, `split-${pass + 1}-${part + 1}`));
+    }
+    const next = groups.map((group) => [...group]);
+    next[sceneIndex].splice(index, 1, ...replacements);
     return next;
   }
   return undefined;

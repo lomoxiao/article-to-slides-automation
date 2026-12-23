@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { videoPlanSchema, visualSpecSchema } from "./types.js";
-import { deriveCaptionPhrases, outputSchema, repairEvidenceQuote, targetNarrationCharacters, validateVideoPlanContract } from "./videoPlan.js";
+import { closerToTarget, deriveCaptionPhrases, outputSchema, repairEvidenceQuote, repairVideoPlanOutput, targetNarrationCharacters, validateVideoPlanContract } from "./videoPlan.js";
 
 test("Codex output schema gives every single-value enum an explicit type", () => {
   const visit = (value: unknown): void => {
@@ -108,4 +108,32 @@ test("evidence must be an exact source substring", () => {
   const plan = planWith(48);
   plan.scenes[2].evidence = "存在しない根拠";
   assert.throws(() => validateVideoPlanContract(plan, source), /not present/);
+});
+
+test("over-length caption phrases are repaired instead of failing the plan", () => {
+  const narration = "人間は重要な判断や承認を担当し、設計から実装までの作業はAIが順番に進めていきます。";
+  const repaired = repairVideoPlanOutput({ scenes: [{ narration, captionPhrases: [narration], evidence: "根拠" }] }, "根拠") as {
+    scenes: Array<{ captionPhrases: string[] }>;
+  };
+  assert.equal(repaired.scenes[0].captionPhrases.join(""), narration);
+  assert.ok(repaired.scenes[0].captionPhrases.every((phrase) => phrase.length >= 8 && phrase.length <= 32));
+});
+
+test("caption repair never leaves a phrase over 32 characters", () => {
+  for (let length = 33; length <= 96; length += 1) {
+    const text = "あいうえおかきくけこ".repeat(10).slice(0, length);
+    const phrases = deriveCaptionPhrases(text, ["あ".repeat(8), "い".repeat(40)]);
+    assert.equal(phrases.join(""), text);
+    assert.ok(phrases.every((phrase) => phrase.length >= 8 && phrase.length <= 32), `${length}: ${phrases.map((phrase) => phrase.length)}`);
+  }
+});
+
+test("a plan that only misses the character range is kept as a last resort", () => {
+  const near = planWith(58);
+  const far = planWith(42);
+  assert.throws(() => validateVideoPlanContract(near, source), /280-340/);
+  assert.equal(closerToTarget(near, undefined, source, 310), near);
+  assert.equal(closerToTarget(far, near, source, 310), near);
+  assert.equal(closerToTarget(near, undefined, "根拠なし", 310), undefined);
+  assert.equal(closerToTarget(near, undefined, source, 310, far), undefined);
 });

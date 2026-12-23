@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculateCaptionTimeline, findShortCaptionMerge } from "./captionTiming.js";
+import { calculateCaptionTimeline, findLongCaption, splitCaptionText, findShortCaptionMerge } from "./captionTiming.js";
 
 test("chooses an adjacent phrase for captions shorter than 1.5 seconds after atempo", () => {
   const phrases = [
@@ -33,4 +33,14 @@ test("rejects captions over six seconds", () => {
   assert.throws(() => calculateCaptionTimeline([
     [{ text: "長すぎる字幕フレーズです。", durationSec: 6.01 }]
   ]), /CAPTION_DURATION_INVALID/);
+});
+
+test("long captions are split at a natural boundary without changing the text", () => {
+  const text = "作った仕組みを使いながら、改善を続けることが大切だと語っています。";
+  assert.equal(findLongCaption([{ text, durationSec: 6.08 }], 1), 0);
+  assert.equal(findLongCaption([{ text, durationSec: 6.08 }], 1.1), undefined);
+  const parts = splitCaptionText(text);
+  assert.deepEqual(parts, ["作った仕組みを使いながら、", "改善を続けることが大切だと語っています。"]);
+  assert.equal(splitCaptionText("ソフトウェア開発を自動化する仕組み")?.join(""), "ソフトウェア開発を自動化する仕組み");
+  assert.equal(splitCaptionText("短い"), undefined);
 });
