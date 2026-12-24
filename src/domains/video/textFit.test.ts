@@ -36,3 +36,14 @@ test("short phrases report the width they need on one line", () => {
   assert.equal(unbreakableUnits("自動"), 2);
   assert.equal(unbreakableUnits("人が決める"), 3);
 });
+
+test("wrapped text shrinks to the box height", () => {
+  const box = { width: 890, lines: 2, max: 84, min: 40 };
+  assert.equal(fitText("普及後は規模が変わりうる", box), 84);
+  assert.equal(fitText("普及後は規模が変わりうる", { ...box, height: 160 }), 72);
+});
+
+test("line estimates cover how Chrome keeps words and okurigana together", () => {
+  assert.equal(estimateLines("処理の速さ設計とテストと", 124, 890), 3);
+  assert.equal(estimateLines("GBBはグランドビートボックスバトルの略で", 100, 890), 4);
+});
