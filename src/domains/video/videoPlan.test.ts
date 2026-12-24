@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { videoPlanSchema, visualSpecSchema } from "./types.js";
-import { closerToTarget, deriveCaptionPhrases, hasOrderedParts, outputSchema, repairEvidenceQuote, repairVideoPlanOutput, targetNarrationCharacters, validateVideoPlanContract } from "./videoPlan.js";
+import { videoPlanDraftSchema, videoPlanSchema, visualSpecSchema } from "./types.js";
+import { closerToTarget, deriveCaptionPhrases, generateVideoPlan, hasOrderedParts, outputSchema, repairEvidenceQuote, repairVideoPlanOutput, sceneCharacterTargets, targetNarrationCharacters, validateVideoPlanContract } from "./videoPlan.js";
 
 test("Codex output schema gives every single-value enum an explicit type", () => {
   const visit = (value: unknown): void => {
@@ -19,7 +19,7 @@ function phrases(value: string): string[] {
 }
 
 function planWith(charsPerScene: number) {
-  return videoPlanSchema.parse({
+  return videoPlanDraftSchema.parse({
     schemaVersion: 2,
     title: "記事解説",
     scenes: Array.from({ length: 6 }, (_, index) => {
@@ -135,7 +135,6 @@ test("a plan that only misses the character range is kept as a last resort", () 
   assert.equal(closerToTarget(near, undefined, source, 310), near);
   assert.equal(closerToTarget(far, near, source, 310), near);
   assert.equal(closerToTarget(near, undefined, "根拠なし", 310), undefined);
-  assert.equal(closerToTarget(near, undefined, source, 310, far), undefined);
 });
 
 test("scene parts follow opening, three sections and closing", () => {
@@ -152,4 +151,86 @@ test("scene parts follow opening, three sections and closing", () => {
   assert.equal(closerToTarget(unordered, ordered, source, 288), ordered);
   assert.equal(closerToTarget(ordered, unordered, source, 288), ordered);
   assert.throws(() => validateVideoPlanContract(withParts(["first", "first", "second", "second", "third", "closing"]), source), /Scene parts/);
+});
+
+function fakeCodex(responses: unknown[]) {
+  const calls: Array<{ prompt: string; logLabel: string }> = [];
+  const run = (async (input: { prompt: string; logLabel: string }) => {
+    calls.push({ prompt: input.prompt, logLabel: input.logLabel });
+    return { result: JSON.stringify(responses[calls.length - 1]) };
+  }) as unknown as NonNullable<Parameters<typeof generateVideoPlan>[1]>;
+  return { calls, run };
+}
+
+function orderedPlan(charsPerScene: number) {
+  const parts = ["opening", "first", "second", "second", "third", "closing"] as const;
+  const plan = planWith(charsPerScene);
+  return { ...plan, structure: "news" as const, scenes: plan.scenes.map((scene, index) => ({ ...scene, part: parts[index] })) };
+}
+
+const narrationOnly = (charsPerScene: number) => ({
+  scenes: planWith(charsPerScene).scenes.map(({ narration, captionPhrases }) => ({ narration, captionPhrases }))
+});
+
+test("Codex output schema and plan schema agree on the shortest visual list text", () => {
+  const variants = (outputSchema as {
+    properties: { scenes: { items: { properties: { visual: { anyOf: Array<{ properties: Record<string, unknown> }> } } } } };
+  }).properties.scenes.items.properties.visual.anyOf;
+  const minimums: number[] = [];
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== "object") return;
+    const record = value as Record<string, unknown>;
+    if (record.type === "array") minimums.push((record.items as { minLength: number }).minLength);
+    Object.values(record).forEach(visit);
+  };
+  visit(variants);
+  assert.deepEqual(minimums, [2, 2, 2, 2, 2, 2]);
+  assert.throws(() => visualSpecSchema.parse({ kind: "title", keywords: ["仕事", "旅"] }));
+});
+
+test("a plan that only misses the length is rewritten from the closest draft", async () => {
+  const codex = fakeCodex([orderedPlan(64), narrationOnly(30), narrationOnly(52)]);
+  const plan = await generateVideoPlan({ source, jobDir: "unused" }, codex.run);
+  assert.equal(plan.scenes[0].narration.length, 52);
+  assert.equal(plan.structure, "news");
+  assert.deepEqual(plan.scenes.map((scene) => scene.visual), orderedPlan(64).scenes.map((scene) => scene.visual));
+  assert.equal(codex.calls.length, 3);
+  assert.match(codex.calls[1].prompt, /Total now 384 characters\. Write 310 \(cut 74\)/);
+  assert.match(codex.calls[2].prompt, /Total now 384 characters/);
+  assert.match(codex.calls[1].prompt, /Scene 6: now 64 characters, write 5[12] \(cut 1[23]\)/);
+});
+
+test("a draft that is still out of range after three attempts gets two more rewrites", async () => {
+  const broken = { ...orderedPlan(50), title: "" };
+  const saved = fakeCodex([broken, broken, orderedPlan(64), narrationOnly(64), narrationOnly(52)]);
+  assert.equal((await generateVideoPlan({ source, jobDir: "unused" }, saved.run)).scenes[0].narration.length, 52);
+  const failed = fakeCodex([orderedPlan(64), narrationOnly(64), narrationOnly(64), narrationOnly(64), narrationOnly(64)]);
+  await assert.rejects(generateVideoPlan({ source, jobDir: "unused" }, failed.run), /240-380/);
+  assert.equal(failed.calls.length, 5);
+  const structural = fakeCodex([broken, broken, broken]);
+  await assert.rejects(generateVideoPlan({ source, jobDir: "unused" }, structural.run));
+  assert.equal(structural.calls.length, 3);
+  const usable = fakeCodex([orderedPlan(60), narrationOnly(60), narrationOnly(60)]);
+  assert.equal((await generateVideoPlan({ source, jobDir: "unused" }, usable.run)).scenes[0].narration.length, 60);
+  assert.equal(usable.calls.length, 3);
+});
+
+test("duration recovery accepts only narration within 10% of the requested length", async () => {
+  const previousPlan = orderedPlan(60);
+  const input = { source, jobDir: "unused", targetCharacters: 300, previousPlan };
+  const codex = fakeCodex([narrationOnly(56), narrationOnly(54)]);
+  const plan = await generateVideoPlan(input, codex.run);
+  assert.equal(plan.scenes[0].narration.length, 54);
+  assert.deepEqual(codex.calls.map((call) => call.logLabel), ["video-recovery-1", "video-recovery-2"]);
+  assert.match(codex.calls[1].prompt, /Total now 336 characters/);
+  await assert.rejects(generateVideoPlan(input, fakeCodex([narrationOnly(56), narrationOnly(56), narrationOnly(56)]).run), /within 10% of 300/);
+});
+
+test("scene length targets add up to the total and stay in range", () => {
+  const plan = orderedPlan(48);
+  assert.deepEqual(sceneCharacterTargets(plan, 310, 38, 62).reduce((sum, count) => sum + count, 0), 310);
+  plan.scenes[0].narration = "あ".repeat(110);
+  const targets = sceneCharacterTargets(plan, 310, 38, 62);
+  assert.equal(targets.reduce((sum, count) => sum + count, 0), 310);
+  assert.ok(targets.every((count) => count >= 38 && count <= 62));
 });

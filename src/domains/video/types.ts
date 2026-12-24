@@ -39,12 +39,14 @@ export const videoSceneSchema = z.object({
   }
 });
 
-export const videoPlanSchema = z.object({
+export const videoPlanDraftSchema = z.object({
   schemaVersion: z.literal(2),
   title: safeText(1, 100),
   structure: videoStructureSchema.optional(),
   scenes: z.array(videoSceneSchema).min(6).max(8)
-}).superRefine((plan, ctx) => {
+});
+
+export const videoPlanSchema = videoPlanDraftSchema.superRefine((plan, ctx) => {
   const total = countNarrationChars(plan.scenes.map((scene) => scene.narration).join(""));
   if (total < 240 || total > 380) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: `narration total must be 240-380 characters; got ${total}` });
