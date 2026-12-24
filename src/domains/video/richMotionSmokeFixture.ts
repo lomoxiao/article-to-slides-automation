@@ -1,4 +1,4 @@
-import { motionPlanSchema, validateMotionPlanContract, type MotionPlan } from "./motionTypes.js";
+import { INFOGRAPHIC_THEME, motionPlanSchema, validateMotionPlanContract, type MotionPlan } from "./motionTypes.js";
 import type { VideoPlan } from "./types.js";
 
 export const RICH_MOTION_SMOKE_LABELS = [
@@ -14,7 +14,7 @@ export const RICH_MOTION_SMOKE_LABELS = [
 export function createRichMotionSmokePlan(videoPlan: VideoPlan): MotionPlan {
   const plan = motionPlanSchema.parse({
     schemaVersion: 1,
-    theme: "dark-cyan-v1",
+    theme: INFOGRAPHIC_THEME,
     scenes: [
       {
         sceneIndex: 0,

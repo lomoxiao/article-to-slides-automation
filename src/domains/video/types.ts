@@ -20,7 +20,13 @@ export const visualSpecSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("quote"), text: safeText(4, 60) })
 ]);
 
+export const videoStructureSchema = z.enum(["news", "explain", "compare", "story"]);
+export type VideoStructure = z.infer<typeof videoStructureSchema>;
+export const scenePartSchema = z.enum(["opening", "first", "second", "third", "closing"]);
+export type ScenePart = z.infer<typeof scenePartSchema>;
+
 export const videoSceneSchema = z.object({
+  part: scenePartSchema.optional(),
   narration: safeText(1, 120),
   captionPhrases: z.array(safeText(8, 32)).min(1).max(3),
   screenText: safeText(4, 40),
@@ -36,6 +42,7 @@ export const videoSceneSchema = z.object({
 export const videoPlanSchema = z.object({
   schemaVersion: z.literal(2),
   title: safeText(1, 100),
+  structure: videoStructureSchema.optional(),
   scenes: z.array(videoSceneSchema).min(6).max(8)
 }).superRefine((plan, ctx) => {
   const total = countNarrationChars(plan.scenes.map((scene) => scene.narration).join(""));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { estimateLines, fitItems, fitText } from "./textFit.js";
+import { estimateLines, fitItems, fitText, unbreakableUnits } from "./textFit.js";
 
 test("short text gets a larger size than long text in the same box", () => {
   const box = { width: 300, height: 150, max: 64 };
@@ -30,4 +30,9 @@ test("a heading shrinks slightly rather than leaving a short phrase alone on a l
 test("sizes stay inside the given bounds even when nothing fits", () => {
   assert.equal(fitText("あ".repeat(200), { width: 100, lines: 1, max: 60, min: 18 }), 18);
   assert.equal(fitItems([{ label: "あ".repeat(200) }], { width: 100, height: 50, max: 60 }).label, 20);
+});
+
+test("short phrases report the width they need on one line", () => {
+  assert.equal(unbreakableUnits("自動"), 2);
+  assert.equal(unbreakableUnits("人が決める"), 3);
 });

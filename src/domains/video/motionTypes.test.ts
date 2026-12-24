@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createBasicMotionPlan, motionDiagramSchema, motionPlanSchema, validateMotionPlanContract } from "./motionTypes.js";
+import { dropUnsupportedDiagrams } from "./motionPlan.js";
+import { createBasicMotionPlan, INFOGRAPHIC_THEME, motionDiagramSchema, motionPlanSchema, unsupportedDiagram, validateMotionPlanContract } from "./motionTypes.js";
 import { assertRichMotionSmokeTextPreserved, createRichMotionSmokePlan, RICH_MOTION_SMOKE_LABELS } from "./richMotionSmokeFixture.js";
 import { videoPlanSchema } from "./types.js";
 
@@ -64,4 +65,38 @@ test("rich plan enforces density, variety, ordering, and repetition", () => {
   const unordered = structuredClone(valid);
   unordered.scenes[2].sceneIndex = 7;
   assert.throws(() => validateMotionPlanContract(unordered, plan), /sceneIndex/);
+});
+
+const numberScene = (evidence: string, screenText = "重要な場面です") => ({ ...videoPlan().scenes[0], evidence, screenText });
+
+test("charts and code are accepted only when evidence quotes them", () => {
+  const chart = motionDiagramSchema.parse({ kind: "chart", style: "bar", unit: "%", points: [{ label: "設計", value: "20" }, { label: "実装", value: "1,200" }] });
+  assert.equal(unsupportedDiagram(chart, numberScene("設計は20%、実装は1200%でした")), undefined);
+  assert.match(unsupportedDiagram(chart, numberScene("設計は120%、実装は1200%でした")) ?? "", /chart data/);
+  assert.throws(() => motionDiagramSchema.parse({ kind: "chart", style: "bar", points: [{ label: "A", value: "約20" }, { label: "B", value: "30" }] }), /plain/);
+  const code = motionDiagramSchema.parse({ kind: "code", lines: ["on:", "  issues:"], focusIndex: 1, note: "Issueで動く" });
+  assert.equal(unsupportedDiagram(code, numberScene("on:\r\n  issues:\r\n    types: [opened]")), undefined);
+  assert.match(unsupportedDiagram(code, numberScene("on: issues")) ?? "", /code/);
+  const screen = motionDiagramSchema.parse({ kind: "screen", title: "設定", rows: ["通知", "承認者"], action: "保存" });
+  assert.match(unsupportedDiagram(screen, numberScene("設定で通知を選び保存する")) ?? "", /screen text/);
+});
+
+test("numbers that the scene does not state are rejected", () => {
+  const metric = motionDiagramSchema.parse({ kind: "metric", value: "90%", label: "達成率" });
+  assert.match(unsupportedDiagram(metric, numberScene("根拠")) ?? "", /90/);
+  assert.equal(unsupportedDiagram(metric, numberScene("根拠", "達成率は９０％")), undefined);
+});
+
+test("only the unsupported scenes fall back to the plain display", () => {
+  const plan = videoPlan();
+  const scenes = [...diagrams.slice(0, 5), { kind: "metric", value: "90%", label: "達成率" }].map((diagram, sceneIndex) => ({ sceneIndex, diagram }));
+  const motion = motionPlanSchema.parse({ schemaVersion: 1, theme: INFOGRAPHIC_THEME, scenes });
+  assert.throws(() => validateMotionPlanContract(motion, plan), /scene 6/);
+  assert.deepEqual(dropUnsupportedDiagrams(motion, plan)?.scenes.map((scene) => scene.diagram.kind), ["topology", "migration", "cycle", "branch", "loop", "legacy"]);
+});
+
+test("opening and closing stay at the ends", () => {
+  const closing = { kind: "closing", lead: "覚えること", answer: "人が決める" };
+  const scenes = [closing, ...diagrams.slice(0, 5)].map((diagram, sceneIndex) => ({ sceneIndex, diagram }));
+  assert.throws(() => validateMotionPlanContract(motionPlanSchema.parse({ schemaVersion: 1, theme: INFOGRAPHIC_THEME, scenes }), videoPlan()), /closing only/);
 });

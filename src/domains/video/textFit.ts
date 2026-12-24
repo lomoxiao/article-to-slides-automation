@@ -11,11 +11,18 @@ export function textUnits(text: string): number {
   return units;
 }
 
+const phrasesOf = (text: string): string[] => text.match(/[^ぁ-ん、。]*[ぁ-ん]*[、。]?/g) ?? [];
+
+/** 折り返されずに枠からはみ出しうる、短い文節の最大幅(em)。 */
+export function unbreakableUnits(text: string): number {
+  return Math.max(0, ...phrasesOf(text).map(textUnits).filter((units) => units <= 6));
+}
+
 /** 文節で折り返したときの行数。文節は「ひらがなの後で字種が変わる所」で近似する。 */
 function phraseLines(text: string, perLine: number): number {
   let lines = 1;
   let used = 0;
-  for (const phrase of text.match(/[^ぁ-ん、。]*[ぁ-ん]*[、。]?/g) ?? []) {
+  for (const phrase of phrasesOf(text)) {
     const units = textUnits(phrase);
     if (used > 0 && used + units > perLine) {
       lines += 1;
@@ -48,16 +55,15 @@ export function fitText(text: string, box: { width: number; lines: number; max: 
 
 export type FitItem = { label: string; detail?: string };
 
-const detailSize = (label: number) => Math.max(16, Math.min(36, Math.round(label * 0.62)));
+const detailSize = (label: number) => Math.max(24, Math.min(50, Math.round(label * 0.56)));
 
 /** 同じ図の項目をそろえて、すべてが枠に収まる最大の文字サイズを返す。 */
 export function fitItems(items: FitItem[], box: { width: number; height: number; max: number; min?: number }): { label: number; detail: number } {
   const label = largest(box.max, box.min ?? 20, (size) => items.every((item) => {
+    if (unbreakableUnits(item.label) * size > box.width) return false;
     const detail = detailSize(size);
-    const labelLines = estimateLines(item.label, size, box.width);
     const detailLines = item.detail ? estimateLines(item.detail, detail, box.width) : 0;
-    if (labelLines > 1 && labelLines * size > box.height * 0.8) return false;
-    return labelLines * size * 1.25 + (item.detail ? detailLines * detail * 1.4 + 8 : 0) <= box.height;
+    return estimateLines(item.label, size, box.width) * size * 1.25 + detailLines * detail * 1.35 <= box.height;
   }));
   return { label, detail: detailSize(label) };
 }

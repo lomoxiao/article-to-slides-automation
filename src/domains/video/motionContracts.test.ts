@@ -30,7 +30,7 @@ test("only project validation findings are eligible for rich-to-basic fallback",
 });
 
 test("composition contains deterministic transform-only GSAP motion", async () => {
-  const source = await readFile(new URL("./composition.ts", import.meta.url), "utf8");
+  const source = (await Promise.all(["./composition.ts", "./infographic.ts"].map((file) => readFile(new URL(file, import.meta.url), "utf8")))).join("\n");
   assert.doesNotMatch(source, /random\s*\(|random\(/i);
   assert.doesNotMatch(source, /tl\.(?:to|fromTo)\([^\n]*\b(?:top|left|height|width):/);
   assert.match(source, /captionTimeline/);
@@ -61,6 +61,6 @@ test("null optional fields are dropped before strict parsing", () => {
 });
 
 test("composition shows no internal mode or theme labels", async () => {
-  const source = await readFile(new URL("./composition.ts", import.meta.url), "utf8");
+  const source = (await Promise.all(["./composition.ts", "./infographic.ts"].map((file) => readFile(new URL(file, import.meta.url), "utf8")))).join("\n");
   assert.doesNotMatch(source, /BASIC FALLBACK|RICH MOTION|DARK-CYAN|MOTION EXPLAINER/);
 });

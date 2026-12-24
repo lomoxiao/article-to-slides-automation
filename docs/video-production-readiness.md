@@ -5,7 +5,7 @@
 ## 実装済み
 
 - VideoPlan schema v2と7種の`VisualSpec`
-- 見出し、補足文章、右側の固定図解カード
+- 見出しと全画面の図解（`infographic-v1`）
 - 意味単位`captionPhrases`の個別TTSと実測時間による字幕同期
 - 短すぎる字幕の隣接結合、長すぎる字幕の自動分割
 - `captions.json`、manifest v2、project ZIPへの字幕情報保存
@@ -53,7 +53,7 @@ npm test
 残る確認は次のとおり。
 
 1. 字幕が意味単位で自然に読め、フレーズ境界で音声が不自然に途切れないことを人手確認する。
-2. 見出し、補足文章、各図解カードに重なりや情報欠落がないことを人手確認する。
+2. 見出しと各図解に重なりや情報欠落がないことを人手確認する。
 3. Drive/Firebase実アカウントE2Eで外部リンクとViewer表示を確認する。
 4. 合格後に限り本番の`VIDEO_GENERATION_ENABLED`を有効化する。
 

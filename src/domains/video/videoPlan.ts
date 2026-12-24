@@ -1,7 +1,7 @@
 import { runCodexPrompt } from "../../shared/codexRunner.js";
 import { untrustedSourceSecurityConstraints } from "../../shared/promptGuards.js";
 import { captionBreakScore } from "./captionTiming.js";
-import { countNarrationChars, normalizeCaptionText, videoPlanSchema, type VideoPlan } from "./types.js";
+import { countNarrationChars, normalizeCaptionText, scenePartSchema, videoPlanSchema, videoStructureSchema, type VideoPlan } from "./types.js";
 
 const stringArray = (minItems: number, maxItems: number, maxLength: number, minLength = 1): Record<string, unknown> => ({
   type: "array", minItems, maxItems, items: { type: "string", minLength, maxLength }
@@ -48,16 +48,18 @@ const visualSchema: Record<string, unknown> = {
 export const outputSchema: Record<string, unknown> = {
   type: "object",
   additionalProperties: false,
-  required: ["schemaVersion", "title", "scenes"],
+  required: ["schemaVersion", "title", "structure", "scenes"],
   properties: {
     schemaVersion: { type: "integer", enum: [2] },
     title: { type: "string", minLength: 1, maxLength: 100 },
+    structure: { type: "string", enum: [...videoStructureSchema.options] },
     scenes: {
       type: "array", minItems: 6, maxItems: 8,
       items: {
         type: "object", additionalProperties: false,
-        required: ["narration", "captionPhrases", "screenText", "supportingText", "visual", "evidence"],
+        required: ["part", "narration", "captionPhrases", "screenText", "supportingText", "visual", "evidence"],
         properties: {
+          part: { type: "string", enum: [...scenePartSchema.options] },
           narration: { type: "string", minLength: 1, maxLength: 120 },
           captionPhrases: stringArray(1, 3, 32, 8),
           screenText: { type: "string", minLength: 4, maxLength: 40 },
@@ -74,12 +76,18 @@ export async function generateVideoPlan(input: {
   source: string; title?: string; audience?: string; focus?: string; jobDir: string; targetCharacters?: number; previousPlan?: VideoPlan;
 }): Promise<VideoPlan> {
   const target = input.targetCharacters ?? 310;
-  const previous = input.previousPlan ? `Previous plan (keep schemaVersion, title, scene count, evidence, screenText, supportingText and visual unchanged; rewrite narration and captionPhrases only):
+  const previous = input.previousPlan ? `Previous plan (keep schemaVersion, title, structure, part, scene count, evidence, screenText, supportingText and visual unchanged; rewrite narration and captionPhrases only):
 ${JSON.stringify(input.previousPlan)}
 ` : "";
   const prompt = `Create a factual Japanese schemaVersion 2 plan for a 16:9 article explainer video.
 Return only JSON matching the supplied schema.
 - Use 6-8 scenes.
+- Choose the structure that fits SOURCE, and order the scenes by it:
+  news = what happened -> why -> impact. explain = question -> mechanism -> example. compare = A and B -> differences -> how to choose. story = problem -> trial -> lesson.
+- part is "opening" for the first scene only, "closing" for the last scene only.
+- The scenes between them run through "first", then "second", then "third", each used at least once. Never return to an earlier part. Examples: 6 scenes = opening, first, second, second, third, closing. 7 scenes = opening, first, first, second, second, third, closing.
+- The opening shows the most surprising question or fact. The closing leaves one line to remember.
+- If SOURCE has figures worth comparing, or program code, quote them in evidence exactly as written, including every label and number to show.
 - Japanese narration total target: ${target} characters; every scene 35-65 characters.
 - With 6, 7 or 8 scenes, write about ${Math.round(target / 6)}, ${Math.round(target / 7)} or ${Math.round(target / 8)} characters per scene. Count the characters of every scene and the total before answering.
 - Split each narration verbatim into 1-3 meaningful captionPhrases. Each phrase should normally be 8-32 characters.
@@ -104,7 +112,7 @@ ${input.source.slice(0, 60_000)}
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const result = await runCodexPrompt({ prompt: `${prompt}${retryFeedback}`, jobDir: input.jobDir, logLabel: `video-plan-${attempt + 1}`, outputSchema });
-      const plan = videoPlanSchema.parse(repairVideoPlanOutput(JSON.parse(stripFence(result.result)), input.source));
+      const plan = keepStructure(videoPlanSchema.parse(repairVideoPlanOutput(JSON.parse(stripFence(result.result)), input.source)), input.previousPlan);
       usablePlan = closerToTarget(plan, usablePlan, input.source, target, input.previousPlan);
       validateVideoPlanContract(plan, input.source, input.previousPlan);
       return plan;
@@ -115,14 +123,33 @@ ${input.source.slice(0, 60_000)}
     }
   }
   // 文字数だけの超過は、後段の尺の回復と atempo で吸収できる。
-  if (usablePlan) return usablePlan;
+  if (usablePlan) return hasOrderedParts(usablePlan) ? usablePlan : withoutStructure(usablePlan);
   throw lastError;
+}
+
+export function hasOrderedParts(plan: VideoPlan): boolean {
+  if (!plan.structure) return plan.scenes.every((scene) => scene.part === undefined);
+  const order = scenePartSchema.options;
+  const ranks = plan.scenes.map((scene) => scene.part ? order.indexOf(scene.part) : -1);
+  return ranks[0] === 0 && ranks.at(-1) === order.length - 1
+    && ranks.filter((rank) => rank === 0).length === 1 && ranks.filter((rank) => rank === order.length - 1).length === 1
+    && ranks.every((rank, index) => index === 0 || (rank >= ranks[index - 1] && rank - ranks[index - 1] <= 1));
+}
+
+function withoutStructure(plan: VideoPlan): VideoPlan {
+  return { ...plan, structure: undefined, scenes: plan.scenes.map((scene) => ({ ...scene, part: undefined })) };
+}
+
+function keepStructure(plan: VideoPlan, previousPlan?: VideoPlan): VideoPlan {
+  if (!previousPlan) return plan;
+  return { ...plan, structure: previousPlan.structure, scenes: plan.scenes.map((scene, index) => ({ ...scene, part: previousPlan.scenes[index]?.part })) };
 }
 
 export function closerToTarget(
   plan: VideoPlan, current: VideoPlan | undefined, source: string, target: number, previousPlan?: VideoPlan
 ): VideoPlan | undefined {
   if (previousPlan || plan.scenes.some((scene) => !source.includes(scene.evidence))) return current;
+  if (current && hasOrderedParts(plan) !== hasOrderedParts(current)) return hasOrderedParts(plan) ? plan : current;
   const distance = (value: VideoPlan) => Math.abs(countNarrationChars(value.scenes.map((scene) => scene.narration).join("")) - target);
   return !current || distance(plan) < distance(current) ? plan : current;
 }
@@ -244,6 +271,7 @@ export function repairVideoPlanOutput(value: unknown, source: string): unknown {
 }
 
 export function validateVideoPlanContract(plan: VideoPlan, source: string, previousPlan?: VideoPlan): void {
+  validateParts(plan);
   const total = countNarrationChars(plan.scenes.map((scene) => scene.narration).join(""));
   if (previousPlan) {
     if (total < 240 || total > 380) throw new Error(`Recovered narration must be 240-380 characters; got ${total}`);
@@ -269,6 +297,10 @@ export function validateVideoPlanContract(plan: VideoPlan, source: string, previ
     });
   }
   validateEvidence(plan, source);
+}
+
+function validateParts(plan: VideoPlan): void {
+  if (!hasOrderedParts(plan)) throw new Error(`Scene parts must run opening, first, second, third, closing in order, with exactly one opening and one closing; got ${plan.scenes.map((scene) => scene.part).join(", ")}`);
 }
 
 export function targetNarrationCharacters(plan: VideoPlan, measuredSeconds: number): number {
