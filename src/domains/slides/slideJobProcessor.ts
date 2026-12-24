@@ -127,7 +127,8 @@ export async function processSlideJob(
     try {
       await upsertSlideArtifact({
         originalUrl: getPrimaryJobUrl(completedJob),
-        title: getSlideDataTitle(renderedSlideData) ?? completedJob.focus,
+        title: getSlideDataTitle(renderedSlideData),
+        overwriteTitle: true,
         headline: getSlideDataHeadline(renderedSlideData) ?? completedJob.focus,
         slidesStatus: "completed",
         slidesUrl: deckUrl,
@@ -199,7 +200,6 @@ export async function processSlideJob(
     try {
       await upsertSlideArtifact({
         originalUrl: getPrimaryJobUrl(failedJob),
-        title: failedJob.focus,
         headline: failedJob.focus,
         slidesStatus: needsUserAction ? "action_required" : "failed",
         stage: "slides_generation",

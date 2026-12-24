@@ -24,7 +24,7 @@ export async function runUrlToGasSlidesWorkflow(input: UrlToGasSlidesInput): Pro
     await restoreDeletedArticle(primaryUrl).catch(() => false);
     await upsertSlideArtifact({
       originalUrl: primaryUrl,
-      title: input.sourceTitle || input.focus,
+      title: input.sourceTitle,
       headline: input.focus,
       slidesStatus: "processing",
       stage: "slides_generation",

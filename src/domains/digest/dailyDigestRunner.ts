@@ -53,7 +53,7 @@ export function defaultDigestDeps(): DigestDeps {
     generateScript: (input) => generateDigestScript(input),
     synthesizeAudio: synthesizeDigestAudio,
     store: {
-      register: (input) => registerArticle({ ...input, registeredFrom: "daily-digest" }),
+      register: (input) => registerArticle({ ...input, registeredFrom: "daily-digest", overwriteTitle: true }),
       saveSource: (url, markdown) => upsertArticleSource(url, markdown, { version: 2, method: "daily_digest" }),
       saveTldr: upsertArticleTldr,
       saveAudio: saveArticleAudioFile,
