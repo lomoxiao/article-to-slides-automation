@@ -158,6 +158,37 @@ export function extractAudioBase64(responseText: string): string {
   return data;
 }
 
+/** HTTP 429 のうち、どの上限に当たったか(quotaIds)と、待てば続けられる秒数。 */
+export class GeminiQuotaError extends Error {
+  constructor(message: string, public readonly quotaIds: string[], public readonly retryAfterSec: number | undefined) {
+    super(message);
+    this.name = "GeminiQuotaError";
+  }
+
+  get daily(): boolean {
+    return this.quotaIds.some((id) => /PerDay/i.test(id));
+  }
+}
+
+export function parseQuotaError(body: string): GeminiQuotaError {
+  type Detail = { violations?: Array<{ quotaId?: string; quotaValue?: string }>; retryDelay?: string };
+  let details: Detail[] = [];
+  try {
+    details = (JSON.parse(body) as { error?: { details?: Detail[] } }).error?.details ?? [];
+  } catch {
+    // 本文が JSON でなければ、上限の種類は不明のまま扱う
+  }
+  const violations = details.flatMap((detail) => detail.violations ?? []);
+  const quotaIds = violations.flatMap((violation) => (violation.quotaId ? [violation.quotaId] : []));
+  const delay = Number.parseFloat(details.find((detail) => detail.retryDelay)?.retryDelay ?? "");
+  const limits = violations.map((violation) => `${violation.quotaId ?? "unknown"}=${violation.quotaValue ?? "?"}`).join(", ");
+  return new GeminiQuotaError(
+    `Gemini TTS HTTP 429: quota exceeded (${limits || "unknown quota"}${Number.isFinite(delay) ? `, retry after ${delay}s` : ""})`,
+    quotaIds,
+    Number.isFinite(delay) ? delay : undefined
+  );
+}
+
 /** 1 かたまりを合成して WAV を返す。 */
 export async function synthesizeChunk(text: string, settings: GeminiTtsSettings, fetchImpl: FetchLike): Promise<Buffer> {
   const controller = new AbortController();
@@ -170,11 +201,13 @@ export async function synthesizeChunk(text: string, settings: GeminiTtsSettings,
       signal: controller.signal
     });
     const body = await response.text();
+    if (response.status === 429) throw parseQuotaError(body);
     if (!response.ok) {
       throw new Error(redactKey(`Gemini TTS HTTP ${response.status}: ${body.replace(/\s+/g, " ").slice(0, 200)}`, settings.apiKey));
     }
     return Buffer.from(extractAudioBase64(body), "base64");
   } catch (error) {
+    if (error instanceof GeminiQuotaError) throw error;
     if (error instanceof Error && error.name === "AbortError") {
       throw new Error(`Gemini TTS timed out after ${settings.timeoutMs}ms`, { cause: error });
     }
@@ -187,14 +220,13 @@ export async function synthesizeChunk(text: string, settings: GeminiTtsSettings,
 /** 原稿全体を合成して WAV ファイルに書く。戻り値は送った文字数。 */
 export async function synthesizeWithGemini(
   input: { text: string; outputPath: string },
-  settings: GeminiTtsSettings,
-  fetchImpl: FetchLike
+  synthesize: (text: string) => Promise<Buffer>
 ): Promise<{ chars: number }> {
   const text = input.text.trim();
   if (!text) throw new Error("narration is empty");
   const chunks = splitNarration(text);
   const wavs: Buffer[] = [];
-  for (const chunk of chunks) wavs.push(await synthesizeChunk(chunk, settings, fetchImpl));
+  for (const chunk of chunks) wavs.push(await synthesize(chunk));
   await mkdir(path.dirname(input.outputPath), { recursive: true });
   await writeFile(input.outputPath, wavs.length === 1 ? wavs[0]! : concatWavs(wavs));
   return { chars: chunks.reduce((sum, chunk) => sum + chunk.length, 0) };

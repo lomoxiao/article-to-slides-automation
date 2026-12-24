@@ -205,10 +205,12 @@ news-dashboard が毎朝書き出す材料（`.runtime/digest/YYYY-MM-DD.json`�
 
 ## 音声の合成方法（Kokoro / Gemini TTS）
 
-1日のまとめ・束などの音声は、既定では PC 内の Kokoro で作ります。`.env` で `TTS_PROVIDER=gemini` と `GEMINI_API_KEY` を設定すると Gemini TTS で作ります。
+1日のまとめ・束などの音声と60秒動画のナレーションは、既定では PC 内の Kokoro で作ります。`.env` で `TTS_PROVIDER=gemini` と `GEMINI_API_KEY` を設定すると Gemini TTS で作ります。
 
+- 無料枠を先に使うには、`GEMINI_API_KEY` に無料枠のプロジェクトのキー、`GEMINI_PAID_API_KEY` に課金を有効にした**別のプロジェクト**のキーを設定します。無料枠が1日の上限に達したときだけ、有料のキーで合成します。
 - Gemini が失敗したとき、1日の上限（`GEMINI_TTS_MAX_CHARS_PER_DAY`）を超えるときは、自動で Kokoro に切り替えます。
-- 動画のナレーションは、`GEMINI_TTS_SCOPE=all` にしない限り Kokoro のままです。
+- 動画のナレーションも同じモデル・声・話し方で作ります。Kokoro のままにするときは `GEMINI_TTS_SCOPE=audio` にします。
+- 動画は途中で声が変わらないように、1場面でも Gemini で作れなければ動画全体を Kokoro で作ります（理由は `manifest.json` の `tts.fallbackReason`）。
 - どちらで作ったかは `/articles/{記事ID}/audio/provider` に残ります。
 - API の形と確認日は [docs/gemini-tts-notes.md](docs/gemini-tts-notes.md)。Gemini API は従量課金になり得ます。
 
@@ -249,4 +251,4 @@ Firebaseの`slides`と`manga`は共通の`pending | processing | action_required
 
 TTSは公式Kokoro＋Misaki日本語G2P＋完全版UniDicへ一本化しています。初回は `powershell -ExecutionPolicy Bypass -File scripts/setup-video-tts.ps1`、`npm run video:browser:ensure` の順で実行してください。UTF-8日本語ラベル保持検査付きリッチ固定テンプレートの再生成は `npm run video:template:smoke`、TTSと意味単位字幕の受入スモークは `npm run video:preflight:smoke`、通常診断は `npm run video:preflight`、単体生成は `npm run video:generate -- --url <URL> [--motion basic|rich]` です。Slackの `[video-generate]` でも同じ `--motion` を使用できます。
 
-GSAPリッチ図解は `VIDEO_RICH_MOTION_ENABLED=true` で有効化します。新規ジョブの要求値は `rich`、既存ジョブの再開は互換性のため `basic` です。リッチ図解のストーリーボード生成またはHyperFrames strict検査だけが失敗した場合は、同じ音声・字幕を使って自動的にbasic版へ退避し、理由をmanifestへ記録します。本番判定は [docs/video-production-readiness.md](docs/video-production-readiness.md) を参照し、Rulesデプロイと実アカウントE2Eが終わるまで `VIDEO_GENERATION_ENABLED=false` を維持してください。
+GSAPリッチ図解は `VIDEO_RICH_MOTION_ENABLED=true` で有効化します。新規ジョブの要求値は `rich`、既存ジョブの再開は互換性のため `basic` です。リッチ図解のストーリーボード生成またはHyperFrames strict検査だけが失敗した場合は、同じ音声・字幕を使って自動的にbasic版へ退避し、理由をmanifestへ記録します。BGMは既定で入り、`VIDEO_BGM_ENABLED=false` で外せます（素材の出典は `assets/video/audio/CREDITS.md`）。本番判定は [docs/video-production-readiness.md](docs/video-production-readiness.md) を参照し、Rulesデプロイと実アカウントE2Eが終わるまで `VIDEO_GENERATION_ENABLED=false` を維持してください。

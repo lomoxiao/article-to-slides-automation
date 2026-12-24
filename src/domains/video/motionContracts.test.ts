@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { motionOutputSchema } from "./motionPlan.js";
+import { motionOutputSchema, omitNulls } from "./motionPlan.js";
+import { motionPlanSchema } from "./motionTypes.js";
+import { outputSchema } from "./videoPlan.js";
 import { isHyperframesProjectValidationOutput } from "./hyperframesCli.js";
 import { parseVideoSlackArgs } from "../../utils/parseVideoSlackArgs.js";
 
@@ -33,4 +35,32 @@ test("composition contains deterministic transform-only GSAP motion", async () =
   assert.doesNotMatch(source, /tl\.(?:to|fromTo)\([^\n]*\b(?:top|left|height|width):/);
   assert.match(source, /captionTimeline/);
   assert.match(source, /inspectionTimes/);
+});
+
+test("structured output schemas list every property as required", () => {
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== "object") return;
+    const record = value as Record<string, unknown>;
+    if (record.type === "object") {
+      assert.deepEqual([...record.required as string[]].sort(), Object.keys(record.properties as object).sort());
+      assert.equal(record.additionalProperties, false);
+    }
+    Object.values(record).forEach(visit);
+  };
+  visit(motionOutputSchema);
+  visit(outputSchema);
+});
+
+test("null optional fields are dropped before strict parsing", () => {
+  const item = (label: string) => ({ label, detail: null, tone: null });
+  const scenes = Array.from({ length: 6 }, (_, sceneIndex) => ({
+    sceneIndex, diagram: { kind: "topology", nodes: [item("入力"), item("出力")], edges: [{ from: 0, to: 1, label: null, state: null }] }
+  }));
+  const parsed = motionPlanSchema.parse(omitNulls({ schemaVersion: 1, theme: "dark-cyan-v1", scenes }));
+  assert.deepEqual(parsed.scenes[0].diagram.kind === "topology" && parsed.scenes[0].diagram.edges[0], { from: 0, to: 1, state: "active" });
+});
+
+test("composition shows no internal mode or theme labels", async () => {
+  const source = await readFile(new URL("./composition.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /BASIC FALLBACK|RICH MOTION|DARK-CYAN|MOTION EXPLAINER/);
 });

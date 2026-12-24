@@ -23,7 +23,7 @@ export async function synthesizeDigestAudio(jobDir: string, narration: string): 
 
   let provider: string | undefined;
   await resourceIntensiveSemaphore.runExclusive(async () => {
-    const narrationProvider = getNarrationProvider("audio");
+    const narrationProvider = getNarrationProvider();
     const synthesized = await narrationProvider.synthesize({ textFile: textPath, outputPath: wavPath });
     provider = synthesized?.providerId ?? narrationProvider.id;
     const result = await spawnCli(

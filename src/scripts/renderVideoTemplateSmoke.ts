@@ -3,8 +3,9 @@ import path from "node:path";
 import { calculateCaptionTimeline, type CaptionPhraseTiming } from "../domains/video/captionTiming.js";
 import { createHyperframesProject } from "../domains/video/composition.js";
 import { checkProject, lintProject, renderProject, snapshotProject } from "../domains/video/hyperframesCli.js";
-import { getNarrationProvider } from "../domains/video/narrationProvider.js";
+import { kokoroProvider } from "../domains/video/narrationProvider.js";
 import { assertRichMotionSmokeTextPreserved, createRichMotionSmokePlan } from "../domains/video/richMotionSmokeFixture.js";
+import { mixProgramAudio } from "../domains/video/programAudio.js";
 import { applyAtempo, concatWavFiles, probeDuration, validateFinalVideo } from "../domains/video/media.js";
 import { videoPlanSchema } from "../domains/video/types.js";
 
@@ -81,7 +82,7 @@ const plan = videoPlanSchema.parse({
 const motionPlan = createRichMotionSmokePlan(plan);
 await writeFile(path.join(root, "motionPlan.json"), JSON.stringify(motionPlan, null, 2) + "\n", "utf8");
 
-const provider = getNarrationProvider();
+const provider = kokoroProvider;
 const rawGroups: Array<Array<CaptionPhraseTiming & { path: string }>> = [];
 for (let sceneIndex = 0; sceneIndex < plan.scenes.length; sceneIndex += 1) {
   const group: Array<CaptionPhraseTiming & { path: string }> = [];
@@ -133,18 +134,26 @@ if (narrationDuration < 55 || narrationDuration > 65) {
 await writeFile(path.join(root, "captions.json"), JSON.stringify(timeline.cues, null, 2) + "\n", "utf8");
 
 const projectDir = path.join(root, "project");
+const sceneDurations = await Promise.all(sceneAudioPaths.map((scenePath) => probeDuration(scenePath)));
+const programPath = path.join(root, "program.wav");
+const loudness = await mixProgramAudio({ narrationPath, outputPath: programPath, sceneDurations, bgm: true });
 const composition = await createHyperframesProject({
   projectDir,
   plan,
   motionPlan,
-  sceneDurations: await Promise.all(sceneAudioPaths.map((scenePath) => probeDuration(scenePath))),
+  sceneDurations,
   captions: timeline.cues,
-  narrationPath
+  narrationPath: programPath
 });
 assertRichMotionSmokeTextPreserved(await readFile(path.join(projectDir, "index.html"), "utf8"));
 await lintProject(projectDir);
 await checkProject(projectDir, composition.inspectionTimes);
 await snapshotProject(projectDir, path.join(root, "snapshots"), composition.sceneSnapshotTimes);
+
+if (process.argv.includes("--skip-render")) {
+  console.log(JSON.stringify({ skippedRender: true, loudness, cueCount: timeline.cues.length, narrationDuration }, null, 2));
+  process.exit(0);
+}
 
 const outputPath = path.join(root, "rich-motion-smoke.mp4");
 await renderProject(projectDir, outputPath);
@@ -164,6 +173,7 @@ const result = {
   theme: motionPlan.theme,
   templates: motionPlan.scenes.map((scene) => scene.diagram.kind),
   narrationDuration,
+  loudness,
   outputPath,
   sizeBytes: output.size,
   ...validated

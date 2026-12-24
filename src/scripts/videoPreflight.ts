@@ -3,7 +3,7 @@ import path from "node:path";
 import { calculateCaptionTimeline } from "../domains/video/captionTiming.js";
 import { doctor, ensureBrowser } from "../domains/video/hyperframesCli.js";
 import { probeDuration } from "../domains/video/media.js";
-import { getNarrationProvider } from "../domains/video/narrationProvider.js";
+import { kokoroProvider } from "../domains/video/narrationProvider.js";
 import { assertVideoBrowserReady, markVideoBrowserReady, markVideoRuntimeReady } from "../domains/video/preflightState.js";
 
 const ensure = process.argv.includes("--ensure-browser");
@@ -31,7 +31,7 @@ if (smoke) {
   const dir = path.join("jobs", "video", "preflight-smoke");
   await mkdir(dir, { recursive: true });
   const phrases = ["日本語ナレーションを意味単位で生成します。", "字幕は台本と同じ文章を読みやすく表示します。"];
-  const provider = getNarrationProvider();
+  const provider = kokoroProvider;
   const timings = [];
   for (let index = 0; index < phrases.length; index += 1) {
     const textPath = path.join(dir, `phrase-${index + 1}.txt`);

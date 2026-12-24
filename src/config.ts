@@ -60,6 +60,7 @@ const envSchema = z.object({
   MANGA_DRIVE_FOLDER_ID: z.string().optional(),
   VIDEO_GENERATION_ENABLED: envBool(false),
   VIDEO_RICH_MOTION_ENABLED: envBool(false),
+  VIDEO_BGM_ENABLED: envBool(true),
   VIDEO_DRIVE_FOLDER_ID: z.string().optional(),
   VIDEO_TTS_PYTHON: z.string().default(".venv-video/Scripts/python.exe"),
   VIDEO_TTS_VOICE: z.string().default("jf_alpha"),
@@ -69,6 +70,8 @@ const envSchema = z.object({
     z.enum(["kokoro", "gemini"]).default("kokoro")
   ),
   GEMINI_API_KEY: z.preprocess((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined), z.string().optional()),
+  // 課金を有効にした別プロジェクトのキー。GEMINI_API_KEY(無料枠)が1日の上限に達したときだけ使う
+  GEMINI_PAID_API_KEY: z.preprocess((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined), z.string().optional()),
   GEMINI_TTS_MODEL: z.preprocess(
     (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined),
     z.string().regex(/^[a-z0-9.-]+$/).default("gemini-3.8-flash-lite-tts")
@@ -81,10 +84,10 @@ const envSchema = z.object({
     (v) => (typeof v === "string" ? v.trim() : undefined),
     z.string().max(200).default("calm, clear and natural, like a Japanese news briefing")
   ),
-  // gemini を使う範囲。audio = 1日のまとめ・束などの音声だけ / all = 動画のナレーションも
+  // gemini を使う範囲。all = 動画のナレーションも(既定) / audio = 1日のまとめ・束などの音声だけ
   GEMINI_TTS_SCOPE: z.preprocess(
     (v) => (typeof v === "string" && v.trim() !== "" ? v.trim().toLowerCase() : undefined),
-    z.enum(["audio", "all"]).default("audio")
+    z.enum(["audio", "all"]).default("all")
   ),
   // 1日(JST)に Gemini へ送る文字数の上限。超えたら Kokoro で作る
   GEMINI_TTS_MAX_CHARS_PER_DAY: z.preprocess(
@@ -301,6 +304,7 @@ export const config = {
   video: {
     enabled: env.VIDEO_GENERATION_ENABLED,
     richMotionEnabled: env.VIDEO_RICH_MOTION_ENABLED,
+    bgmEnabled: env.VIDEO_BGM_ENABLED,
     driveFolderId: env.VIDEO_DRIVE_FOLDER_ID,
     ttsPython: env.VIDEO_TTS_PYTHON,
     ttsVoice: env.VIDEO_TTS_VOICE,
@@ -312,6 +316,7 @@ export const config = {
     provider: env.TTS_PROVIDER,
     gemini: {
       apiKey: env.GEMINI_API_KEY,
+      paidApiKey: env.GEMINI_PAID_API_KEY,
       model: env.GEMINI_TTS_MODEL,
       voice: env.GEMINI_TTS_VOICE,
       style: env.GEMINI_TTS_STYLE,

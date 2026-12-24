@@ -7,7 +7,7 @@
 - VideoPlan schema v2と7種の`VisualSpec`
 - 見出し、補足文章、右側の固定図解カード
 - 意味単位`captionPhrases`の個別TTSと実測時間による字幕同期
-- 短すぎる字幕の隣接結合、長すぎる字幕の安全停止
+- 短すぎる字幕の隣接結合、長すぎる字幕の自動分割
 - `captions.json`、manifest v2、project ZIPへの字幕情報保存
 - sourceだけを再利用し、plan/TTS/caption/renderの旧チェックポイントを無効化する工程バージョン
 - production経路と標準セットアップから音声認識モデル依存を除去
@@ -23,7 +23,7 @@ npm run video:preflight:smoke
 npm run video:template:smoke
 ```
 
-テンプレートスモークの合格条件は次のとおり。
+`npm run video:template:smoke -- --skip-render`はMP4を作らず`snapshot`まで確認する。テンプレートスモークの合格条件は次のとおり。
 
 - 55〜65秒
 - 1920x1080、H.264、AAC、音声ストリームあり

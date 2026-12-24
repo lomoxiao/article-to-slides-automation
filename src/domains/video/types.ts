@@ -87,6 +87,8 @@ export type VideoJob = {
   createPending?: Partial<Record<VideoArtifactKind, boolean>>;
   completedSteps?: string[];
   durationRecoveryAttempted?: boolean;
+  ttsUsed?: { provider: string; model?: string; voice: string; paidRequests?: number };
+  ttsFallbackReason?: string;
   durationSec?: number;
   sizeBytes?: number;
   errorCode?: string;

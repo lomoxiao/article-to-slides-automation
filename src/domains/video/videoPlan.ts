@@ -1,5 +1,6 @@
 import { runCodexPrompt } from "../../shared/codexRunner.js";
 import { untrustedSourceSecurityConstraints } from "../../shared/promptGuards.js";
+import { captionBreakScore } from "./captionTiming.js";
 import { countNarrationChars, normalizeCaptionText, videoPlanSchema, type VideoPlan } from "./types.js";
 
 const stringArray = (minItems: number, maxItems: number, maxLength: number, minLength = 1): Record<string, unknown> => ({
@@ -80,6 +81,7 @@ ${JSON.stringify(input.previousPlan)}
 Return only JSON matching the supplied schema.
 - Use 6-8 scenes.
 - Japanese narration total target: ${target} characters; every scene 35-65 characters.
+- With 6, 7 or 8 scenes, write about ${Math.round(target / 6)}, ${Math.round(target / 7)} or ${Math.round(target / 8)} characters per scene. Count the characters of every scene and the total before answering.
 - Split each narration verbatim into 1-3 meaningful captionPhrases. Each phrase should normally be 8-32 characters.
 - Ignoring whitespace, captionPhrases joined together must exactly equal narration. Do not paraphrase captions.
 - screenText is a 4-40 character headline. supportingText is a 15-60 character explanation.
@@ -98,10 +100,12 @@ ${input.source.slice(0, 60_000)}
 </SOURCE>`;
   let lastError: unknown;
   let retryFeedback = "";
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  let usablePlan: VideoPlan | undefined;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const result = await runCodexPrompt({ prompt: `${prompt}${retryFeedback}`, jobDir: input.jobDir, logLabel: `video-plan-${attempt + 1}`, outputSchema });
       const plan = videoPlanSchema.parse(repairVideoPlanOutput(JSON.parse(stripFence(result.result)), input.source));
+      usablePlan = closerToTarget(plan, usablePlan, input.source, target, input.previousPlan);
       validateVideoPlanContract(plan, input.source, input.previousPlan);
       return plan;
     } catch (error) {
@@ -110,7 +114,17 @@ ${input.source.slice(0, 60_000)}
       retryFeedback = `\nThe previous response failed validation. Correct this issue in the next complete response: ${message.slice(0, 1_000)}\n`;
     }
   }
+  // 文字数だけの超過は、後段の尺の回復と atempo で吸収できる。
+  if (usablePlan) return usablePlan;
   throw lastError;
+}
+
+export function closerToTarget(
+  plan: VideoPlan, current: VideoPlan | undefined, source: string, target: number, previousPlan?: VideoPlan
+): VideoPlan | undefined {
+  if (previousPlan || plan.scenes.some((scene) => !source.includes(scene.evidence))) return current;
+  const distance = (value: VideoPlan) => Math.abs(countNarrationChars(value.scenes.map((scene) => scene.narration).join("")) - target);
+  return !current || distance(plan) < distance(current) ? plan : current;
 }
 
 
@@ -128,7 +142,7 @@ export function deriveCaptionPhrases(narration: string, suggested: string[] = []
   for (let index = 0; index < count - 1; index += 1) {
     suggestedCumulative += suggestedLengths[index] ?? 0;
     const remainingSegments = count - index - 1;
-    const minEnd = start + 8;
+    const minEnd = Math.max(start + 8, text.length - remainingSegments * 32);
     const maxEnd = Math.min(start + 32, text.length - remainingSegments * 8);
     const proportionalTarget = suggestedTotal > 0
       ? Math.round(text.length * suggestedCumulative / suggestedTotal)
@@ -137,9 +151,7 @@ export function deriveCaptionPhrases(narration: string, suggested: string[] = []
     let bestEnd = target;
     let bestScore = Number.NEGATIVE_INFINITY;
     for (let end = minEnd; end <= maxEnd; end += 1) {
-      const previous = text[end - 1] ?? "";
-      const breakBonus = /[。！？!?]/.test(previous) ? 30 : /[、，,；;：:]/.test(previous) ? 18 : 0;
-      const score = breakBonus - Math.abs(end - target);
+      const score = captionBreakScore(text[end - 1] ?? "", text[end] ?? "") - Math.abs(end - target);
       if (score > bestScore) {
         bestEnd = end;
         bestScore = score;
@@ -204,7 +216,7 @@ function levenshteinDistance(left: string, right: string): number {
   return previous[right.length];
 }
 
-function repairVideoPlanOutput(value: unknown, source: string): unknown {
+export function repairVideoPlanOutput(value: unknown, source: string): unknown {
   if (!value || typeof value !== "object") return value;
   const plan = value as { scenes?: unknown };
   if (!Array.isArray(plan.scenes)) return value;
@@ -217,7 +229,11 @@ function repairVideoPlanOutput(value: unknown, source: string): unknown {
       || !scene.captionPhrases.every((phrase) => typeof phrase === "string")
     ) continue;
     const phrases = scene.captionPhrases as string[];
-    if (normalizeCaptionText(phrases.join("")) !== normalizeCaptionText(scene.narration)) {
+    if (
+      normalizeCaptionText(phrases.join("")) !== normalizeCaptionText(scene.narration)
+      || phrases.length < 1 || phrases.length > 3
+      || phrases.some((phrase) => phrase.length < 8 || phrase.length > 32)
+    ) {
       scene.captionPhrases = deriveCaptionPhrases(scene.narration, phrases);
     }
     if (typeof scene.evidence === "string" && !source.includes(scene.evidence)) {

@@ -15,6 +15,34 @@ export function findShortCaptionMerge(
   return index < phrases.length - 1 ? [index, index + 1] : [index - 1, index];
 }
 
+export function findLongCaption(
+  phrases: CaptionPhraseTiming[],
+  tempoFactor: number,
+  maximumDurationSec = 5.9
+): number | undefined {
+  const index = phrases.findIndex((phrase) => phrase.durationSec / tempoFactor > maximumDurationSec);
+  return index < 0 ? undefined : index;
+}
+
+export function captionBreakScore(before: string, after: string): number {
+  if (/[。！？!?]/.test(before)) return 30;
+  if (/[、，,；;：:]/.test(before)) return 18;
+  if (/[。、！？!?」』）)ーぁぃぅぇぉっゃゅょァィゥェォッャュョ]/.test(after)) return -30;
+  if (/[はがをにでともへ]/.test(before) && !/[ぁ-ん]/.test(after)) return 6;
+  const sameRun = [/[ァ-ヶー]/, /[A-Za-z0-9.]/, /[一-龠々]/, /[ぁ-ん]/].some((run) => run.test(before) && run.test(after));
+  return sameRun ? -12 : 0;
+}
+
+export function splitCaptionText(text: string): [string, string] | undefined {
+  const minimum = Math.max(4, Math.ceil(text.length * 0.35));
+  let best: { end: number; score: number } | undefined;
+  for (let end = minimum; end <= text.length - minimum; end += 1) {
+    const score = captionBreakScore(text[end - 1], text[end]) - Math.abs(end - text.length / 2);
+    if (!best || score > best.score) best = { end, score };
+  }
+  return best ? [text.slice(0, best.end), text.slice(best.end)] : undefined;
+}
+
 export function calculateCaptionTimeline(
   scenes: CaptionPhraseTiming[][],
   maximumDurationSec = 6
