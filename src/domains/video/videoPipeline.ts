@@ -30,10 +30,10 @@ import {
 const CHECKPOINT_VERSIONS: Record<string, number> = {
   source: 1,
   plan: 2,
-  storyboard: 1,
+  storyboard: 2,
   tts: 2,
   captions: 2,
-  render: 3
+  render: 4
 };
 
 export function checkpointVersionForStep(step: string): number {
@@ -124,7 +124,7 @@ export async function generateVideoLocally(
     motionPlan = motionPlanSchema.parse(JSON.parse(await readFile(motionPlanPath, "utf8")));
     validateMotionPlanContract(motionPlan, plan);
   } else {
-    logger(`[video] ${job.id}: rich motion storyboarding v1`);
+    logger(`[video] ${job.id}: rich motion storyboarding v2`);
     const generated = await generateMotionPlan({ plan, audience: job.audience, focus: job.focus, jobDir: job.jobDir });
     motionPlan = generated.plan;
     motionFallbackReason = generated.fallbackReason;

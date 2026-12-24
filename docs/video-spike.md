@@ -25,7 +25,13 @@
 
 ## 映像契約
 
-解説シーンは左側に見出しと補足説明、右側に記事内容から生成した固定図解カードを表示する。図解種別は`title`、`keypoints`、`steps`、`compare`、`number`、`quote`、`summary`で、CSSとインラインSVGだけで描画する。
+見た目は`infographic-v1`の1種類で、象牙色の背景に青緑・赤・桃・紺を平塗りし、画面全体を図解に使う（`infographic.ts`、配色は`infographicStyle.ts`）。CSSとインラインSVGだけで描画し、動きはすべてGSAPのtimelineに置く。文字は枠に合わせて大きさを計算し、長い文は円や列ではなく横長の四角に置く。
+
+- 台本の画面: `title`、`keypoints`、`steps`、`compare`、`number`、`quote`、`summary`
+- リッチ図解: `opening`、`statement`、`closing`、`topology`、`migration`、`cycle`、`loop`、`timeline`、`branch`、`cause-effect`、`layers`、`gates`、`metric`、`chart`（棒・折れ線）、`code`、`screen`
+- 構成の型: `news`、`explain`、`compare`、`story`。中の3区切りを画面左上の札で示し、区切りの変わり目は円の切り替えにする
+
+グラフの項目名と数値、コードの行、画面の文言は、その場面の`evidence`（記事からの完全一致の引用）にあるものだけを受け付ける。ほかの図解も、場面に出ていない数字は受け付けない。裏付けの無い場面は台本どおりの画面に戻す。記事の画像は使わない。
 
 HyperFrames 0.7.87には`build`コマンドがないため、完成ゲートは次の順序とする。
 

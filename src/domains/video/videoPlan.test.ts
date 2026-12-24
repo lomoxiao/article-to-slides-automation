@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { videoPlanSchema, visualSpecSchema } from "./types.js";
-import { closerToTarget, deriveCaptionPhrases, outputSchema, repairEvidenceQuote, repairVideoPlanOutput, targetNarrationCharacters, validateVideoPlanContract } from "./videoPlan.js";
+import { closerToTarget, deriveCaptionPhrases, hasOrderedParts, outputSchema, repairEvidenceQuote, repairVideoPlanOutput, targetNarrationCharacters, validateVideoPlanContract } from "./videoPlan.js";
 
 test("Codex output schema gives every single-value enum an explicit type", () => {
   const visit = (value: unknown): void => {
@@ -136,4 +136,20 @@ test("a plan that only misses the character range is kept as a last resort", () 
   assert.equal(closerToTarget(far, near, source, 310), near);
   assert.equal(closerToTarget(near, undefined, "根拠なし", 310), undefined);
   assert.equal(closerToTarget(near, undefined, source, 310, far), undefined);
+});
+
+test("scene parts follow opening, three sections and closing", () => {
+  const withParts = (parts: string[]) => {
+    const plan = planWith(48);
+    return videoPlanSchema.parse({ ...plan, structure: "news", scenes: plan.scenes.map((scene, index) => ({ ...scene, part: parts[index] })) });
+  };
+  assert.equal(hasOrderedParts(planWith(48)), true);
+  assert.equal(hasOrderedParts(withParts(["opening", "first", "second", "second", "third", "closing"])), true);
+  assert.equal(hasOrderedParts(withParts(["opening", "first", "third", "second", "third", "closing"])), false);
+  assert.equal(hasOrderedParts(withParts(["opening", "first", "second", "second", "second", "closing"])), false);
+  const unordered = withParts(["opening", "first", "third", "first", "third", "closing"]);
+  const ordered = { ...withParts(["opening", "first", "second", "second", "third", "closing"]) };
+  assert.equal(closerToTarget(unordered, ordered, source, 288), ordered);
+  assert.equal(closerToTarget(ordered, unordered, source, 288), ordered);
+  assert.throws(() => validateVideoPlanContract(withParts(["first", "first", "second", "second", "third", "closing"]), source), /Scene parts/);
 });
