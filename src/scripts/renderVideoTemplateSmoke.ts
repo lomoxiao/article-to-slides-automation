@@ -7,7 +7,7 @@ import { kokoroProvider } from "../domains/video/narrationProvider.js";
 import { assertRichMotionSmokeTextPreserved, createRichMotionSmokePlan } from "../domains/video/richMotionSmokeFixture.js";
 import { mixProgramAudio } from "../domains/video/programAudio.js";
 import { applyAtempo, concatWavFiles, probeDuration, validateFinalVideo } from "../domains/video/media.js";
-import { videoPlanSchema } from "../domains/video/types.js";
+import { MAX_VIDEO_SEC, MIN_VIDEO_SEC, videoPlanSchema } from "../domains/video/types.js";
 
 const root = path.resolve("jobs", "video", "template-rich-smoke");
 const audioDir = path.join(root, "audio");
@@ -99,7 +99,7 @@ for (let sceneIndex = 0; sceneIndex < plan.scenes.length; sceneIndex += 1) {
 }
 
 const sourceTotal = rawGroups.flat().reduce((total, phrase) => total + phrase.durationSec, 0);
-const tempoFactor = sourceTotal >= 55 && sourceTotal <= 65 ? 1 : sourceTotal / 60;
+const tempoFactor = sourceTotal >= MIN_VIDEO_SEC && sourceTotal <= MAX_VIDEO_SEC ? 1 : sourceTotal / 60;
 if (tempoFactor < 0.9 || tempoFactor > 1.1) {
   throw new Error(`Template narration duration ${sourceTotal.toFixed(3)}s cannot be corrected safely`);
 }
@@ -128,7 +128,7 @@ const timeline = calculateCaptionTimeline(adjustedGroups);
 const narrationPath = path.join(root, "narration.wav");
 await concatWavFiles(sceneAudioPaths, narrationPath);
 const narrationDuration = await probeDuration(narrationPath);
-if (narrationDuration < 55 || narrationDuration > 65) {
+if (narrationDuration < MIN_VIDEO_SEC || narrationDuration > MAX_VIDEO_SEC) {
   throw new Error(`Final template narration is ${narrationDuration.toFixed(3)}s`);
 }
 await writeFile(path.join(root, "captions.json"), JSON.stringify(timeline.cues, null, 2) + "\n", "utf8");

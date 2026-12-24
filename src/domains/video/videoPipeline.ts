@@ -19,6 +19,8 @@ import { mixProgramAudio } from "./programAudio.js";
 import { generateVideoPlan, targetNarrationCharacters } from "./videoPlan.js";
 import { updateVideoJob } from "./videoJobStore.js";
 import {
+  MAX_VIDEO_SEC,
+  MIN_VIDEO_SEC,
   captionCueSchema,
   videoPlanSchema,
   type CaptionCue,
@@ -188,7 +190,7 @@ export async function generateVideoLocally(
     });
     await onProgress?.(job, "意味単位の字幕タイミングを確定しています");
     audioState = await finalizeCaptionAudio(job, groups, tempoFactor, captionsPath, narrationPath);
-    if (audioState.narrationDuration < 55 || audioState.narrationDuration > 65) {
+    if (audioState.narrationDuration < MIN_VIDEO_SEC || audioState.narrationDuration > MAX_VIDEO_SEC) {
       throw new VideoActionRequiredError("DURATION_OUT_OF_RANGE", `Final narration is ${audioState.narrationDuration.toFixed(2)}s`);
     }
     const checkpointArtifacts = [
@@ -547,16 +549,16 @@ function sceneTempoPath(job: VideoJob, sceneIndex: number): string {
 }
 
 export function calculateTempoFactor(total: number): number {
-  const factor = total >= 55 && total <= 65 ? 1 : Math.max(0.9, Math.min(1.1, total / 60));
+  const factor = total >= MIN_VIDEO_SEC && total <= MAX_VIDEO_SEC ? 1 : Math.max(0.9, Math.min(1.1, total / 60));
   const projectedDuration = total / factor;
-  if (projectedDuration < 55 || projectedDuration > 65) {
+  if (projectedDuration < MIN_VIDEO_SEC || projectedDuration > MAX_VIDEO_SEC) {
     throw new VideoActionRequiredError("DURATION_OUT_OF_RANGE", `Narration duration ${total.toFixed(2)}s cannot be corrected safely`);
   }
   return factor;
 }
 
 export function shouldRecoverNarration(total: number, attempted = false): boolean {
-  return !attempted && (total < 55 || total > 65);
+  return !attempted && (total < MIN_VIDEO_SEC || total > MAX_VIDEO_SEC);
 }
 
 async function savePlan(job: VideoJob, plan: VideoPlan): Promise<void> {

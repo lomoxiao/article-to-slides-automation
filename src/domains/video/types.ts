@@ -39,17 +39,34 @@ export const videoSceneSchema = z.object({
   }
 });
 
-export const videoPlanSchema = z.object({
+export const MIN_VIDEO_SEC = 55;
+export const MAX_VIDEO_SEC = 70;
+export const MAX_SCENE_CHARS = 65;
+// Gemini の声の実測（2026-12-24、17 回）は 1 秒 4.37〜5.77 字、平均 4.92 字。atempo 1.1 倍で 70 秒に収まる上限は、平均の速さで 380 字、最速で 440 字。
+export const MIN_NARRATION_CHARS = 240;
+export const TYPICAL_MAX_NARRATION_CHARS = 380;
+export const MAX_NARRATION_CHARS = 440;
+
+export const videoPlanDraftSchema = z.object({
   schemaVersion: z.literal(2),
   title: safeText(1, 100),
   structure: videoStructureSchema.optional(),
   scenes: z.array(videoSceneSchema).min(6).max(8)
-}).superRefine((plan, ctx) => {
-  const total = countNarrationChars(plan.scenes.map((scene) => scene.narration).join(""));
-  if (total < 240 || total > 380) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: `narration total must be 240-380 characters; got ${total}` });
-  }
 });
+
+export const videoPlanSchema = videoPlanDraftSchema.superRefine((plan, ctx) => {
+  const issue = narrationTotalIssue(plan);
+  if (issue) ctx.addIssue({ code: z.ZodIssueCode.custom, message: issue });
+});
+
+export function narrationTotalIssue(plan: { scenes: Array<{ narration: string }> }): string | undefined {
+  const counts = plan.scenes.map((scene) => countNarrationChars(scene.narration));
+  const total = counts.reduce((sum, count) => sum + count, 0);
+  const maximum = counts.some((count) => count > MAX_SCENE_CHARS) ? TYPICAL_MAX_NARRATION_CHARS : MAX_NARRATION_CHARS;
+  return total < MIN_NARRATION_CHARS || total > maximum
+    ? `narration total must be ${MIN_NARRATION_CHARS}-${maximum} characters; got ${total}`
+    : undefined;
+}
 
 export type VideoPlan = z.infer<typeof videoPlanSchema>;
 export type VideoScene = z.infer<typeof videoSceneSchema>;

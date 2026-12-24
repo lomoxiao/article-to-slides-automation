@@ -1,6 +1,6 @@
 # 動画生成 本番反映前チェック（schema v2）
 
-対象は記事から55〜65秒、1920x1080、H.264/AACの解説動画をローカル生成する経路である。`VIDEO_GENERATION_ENABLED=false`のまま確認し、Drive/Firebaseへのアップロードは実アカウントE2E時だけ行う。
+対象は記事から55〜70秒、1920x1080、H.264/AACの解説動画をローカル生成する経路である。`VIDEO_GENERATION_ENABLED=false`のまま確認し、Drive/Firebaseへのアップロードは実アカウントE2E時だけ行う。
 
 ## 実装済み
 
@@ -25,7 +25,7 @@ npm run video:template:smoke
 
 `npm run video:template:smoke -- --skip-render`はMP4を作らず`snapshot`まで確認する。テンプレートスモークの合格条件は次のとおり。
 
-- 55〜65秒
+- 55〜70秒
 - 1920x1080、H.264、AAC、音声ストリームあり
 - 500MB未満
 - HyperFrames `lint`、`check --strict`、`snapshot`、`render`成功
