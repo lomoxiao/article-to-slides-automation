@@ -1,7 +1,10 @@
 import { runCodexPrompt } from "../../shared/codexRunner.js";
 import { untrustedSourceSecurityConstraints } from "../../shared/promptGuards.js";
 import { captionBreakScore } from "./captionTiming.js";
-import { countNarrationChars, normalizeCaptionText, scenePartSchema, videoPlanDraftSchema, videoPlanSchema, videoStructureSchema, type VideoPlan } from "./types.js";
+import {
+  countNarrationChars, MAX_SCENE_CHARS, MAX_VIDEO_SEC, MIN_NARRATION_CHARS, narrationTotalIssue, normalizeCaptionText, scenePartSchema,
+  TYPICAL_MAX_NARRATION_CHARS, videoPlanDraftSchema, videoPlanSchema, videoStructureSchema, type VideoPlan
+} from "./types.js";
 
 const stringArray = (minItems: number, maxItems: number, maxLength: number, minLength = 1): Record<string, unknown> => ({
   type: "array", minItems, maxItems, items: { type: "string", minLength, maxLength }
@@ -78,6 +81,7 @@ export type VideoPlanInput = {
 
 const MAX_PLAN_ATTEMPTS = 3;
 const MAX_LENGTH_REWRITES = 2;
+const TARGET_VIDEO_SEC = 60;
 
 export async function generateVideoPlan(input: VideoPlanInput, runPrompt = runCodexPrompt): Promise<VideoPlan> {
   if (input.previousPlan) return recoverNarration(input, input.previousPlan, runPrompt);
@@ -114,7 +118,7 @@ ${input.source.slice(0, 60_000)}
   let usablePlan: VideoPlan | undefined;
   let draft: VideoPlan | undefined;
   for (let attempt = 0; attempt < MAX_PLAN_ATTEMPTS + MAX_LENGTH_REWRITES; attempt += 1) {
-    if (attempt >= MAX_PLAN_ATTEMPTS && (usablePlan || !draft)) break;
+    if (attempt >= MAX_PLAN_ATTEMPTS && (!draft || (usablePlan && narrationTotal(usablePlan) <= TYPICAL_MAX_NARRATION_CHARS))) break;
     try {
       const logLabel = `video-plan-${attempt + 1}`;
       const candidate = draft
@@ -153,14 +157,16 @@ function withoutStructure(plan: VideoPlan): VideoPlan {
 async function recoverNarration(input: VideoPlanInput, previousPlan: VideoPlan, runPrompt: typeof runCodexPrompt): Promise<VideoPlan> {
   const target = input.targetCharacters ?? 310;
   let draft = previousPlan;
+  let usablePlan: VideoPlan | undefined;
   let lastError: unknown;
   let retryFeedback = "";
   for (let attempt = 0; attempt < MAX_PLAN_ATTEMPTS; attempt += 1) {
     try {
       const candidate = await rewriteNarration({
-        ...input, plan: draft, sceneTargets: sceneCharacterTargets(draft, target, 20, 80), logLabel: `video-recovery-${attempt + 1}`, retryFeedback
+        ...input, plan: draft, sceneTargets: sceneCharacterTargets(draft, target, 20, MAX_SCENE_CHARS), logLabel: `video-recovery-${attempt + 1}`, retryFeedback
       }, runPrompt);
       draft = closerToTarget(candidate, draft, input.source, target) ?? draft;
+      if (!narrationTotalIssue(candidate)) usablePlan = closerToTarget(candidate, usablePlan, input.source, target);
       validateVideoPlanContract(candidate, input.source, previousPlan, target);
       return candidate;
     } catch (error) {
@@ -168,6 +174,7 @@ async function recoverNarration(input: VideoPlanInput, previousPlan: VideoPlan, 
       retryFeedback = validationFeedback(error);
     }
   }
+  if (usablePlan && Math.abs(narrationTotal(usablePlan) - target) < Math.abs(narrationTotal(previousPlan) - target)) return usablePlan;
   throw lastError;
 }
 
@@ -246,8 +253,12 @@ export function closerToTarget(
 ): VideoPlan | undefined {
   if (plan.scenes.some((scene) => !source.includes(scene.evidence))) return current;
   if (current && hasOrderedParts(plan) !== hasOrderedParts(current)) return hasOrderedParts(plan) ? plan : current;
-  const distance = (value: VideoPlan) => Math.abs(countNarrationChars(value.scenes.map((scene) => scene.narration).join("")) - target);
+  const distance = (value: VideoPlan) => Math.abs(narrationTotal(value) - target);
   return !current || distance(plan) < distance(current) ? plan : current;
+}
+
+function narrationTotal(plan: VideoPlan): number {
+  return countNarrationChars(plan.scenes.map((scene) => scene.narration).join(""));
 }
 
 
@@ -368,11 +379,14 @@ export function repairVideoPlanOutput(value: unknown, source: string): unknown {
 
 export function validateVideoPlanContract(plan: VideoPlan, source: string, previousPlan?: VideoPlan, targetCharacters?: number): void {
   validateParts(plan);
-  const total = countNarrationChars(plan.scenes.map((scene) => scene.narration).join(""));
+  const total = narrationTotal(plan);
   if (previousPlan) {
-    if (total < 240 || total > 380) throw new Error(`Recovered narration must be 240-380 characters; got ${total}`);
-    if (targetCharacters && Math.abs(total - targetCharacters) > targetCharacters * 0.1) {
-      throw new Error(`Recovered narration must be within 10% of ${targetCharacters} characters; got ${total}`);
+    const issue = narrationTotalIssue(plan);
+    if (issue) throw new Error(issue);
+    if (targetCharacters) {
+      const minimum = Math.ceil(targetCharacters * 0.9);
+      const maximum = Math.floor(targetCharacters * MAX_VIDEO_SEC / TARGET_VIDEO_SEC);
+      if (total < minimum || total > maximum) throw new Error(`Recovered narration must be ${minimum}-${maximum} characters, aiming at ${targetCharacters}; got ${total}`);
     }
     if (plan.schemaVersion !== 2 || plan.title !== previousPlan.title || plan.scenes.length !== previousPlan.scenes.length) {
       throw new Error("Narration recovery changed the plan structure");
@@ -392,7 +406,7 @@ export function validateVideoPlanContract(plan: VideoPlan, source: string, previ
     if (total < 280 || total > 340) throw new Error(`Initial narration must be 280-340 characters; got ${total}`);
     plan.scenes.forEach((scene, index) => {
       const count = countNarrationChars(scene.narration);
-      if (count < 35 || count > 65) throw new Error(`Scene ${index + 1} narration must be 35-65 characters; got ${count}`);
+      if (count < 35 || count > MAX_SCENE_CHARS) throw new Error(`Scene ${index + 1} narration must be 35-65 characters; got ${count}`);
     });
   }
   validateEvidence(plan, source);
@@ -404,8 +418,7 @@ function validateParts(plan: VideoPlan): void {
 
 export function targetNarrationCharacters(plan: VideoPlan, measuredSeconds: number): number {
   if (!Number.isFinite(measuredSeconds) || measuredSeconds <= 0) throw new Error("Measured narration duration must be positive");
-  const current = countNarrationChars(plan.scenes.map((scene) => scene.narration).join(""));
-  return Math.max(240, Math.min(380, Math.round(current * 60 / measuredSeconds)));
+  return Math.max(MIN_NARRATION_CHARS, Math.min(TYPICAL_MAX_NARRATION_CHARS, Math.round(narrationTotal(plan) * TARGET_VIDEO_SEC / measuredSeconds)));
 }
 
 function validateEvidence(plan: VideoPlan, source: string): void {

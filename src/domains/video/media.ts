@@ -1,6 +1,10 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { spawnCli } from "../../shared/cliProcess.js";
+import { MAX_VIDEO_SEC, MIN_VIDEO_SEC } from "./types.js";
+
+// MP4 は最後のコマの分だけ声より長くなる。
+const FRAME_ROUNDING_SEC = 0.1;
 
 type ProbeResult = {
   format?: { duration?: string };
@@ -56,7 +60,7 @@ export async function validateFinalVideo(filePath: string): Promise<{ durationSe
   const durationSec = Number(probe.format?.duration);
   const video = probe.streams?.find((stream) => stream.codec_type === "video");
   const audio = probe.streams?.find((stream) => stream.codec_type === "audio");
-  if (!Number.isFinite(durationSec) || durationSec < 55 || durationSec > 65) throw new Error(`DURATION_OUT_OF_RANGE: ${durationSec}`);
+  if (!Number.isFinite(durationSec) || durationSec < MIN_VIDEO_SEC || durationSec > MAX_VIDEO_SEC + FRAME_ROUNDING_SEC) throw new Error(`DURATION_OUT_OF_RANGE: ${durationSec}`);
   if (video?.codec_name !== "h264" || video.width !== 1920 || video.height !== 1080) throw new Error("VIDEO_FORMAT_INVALID");
   if (audio?.codec_name !== "aac") throw new Error("AUDIO_FORMAT_INVALID");
   return { durationSec, width: video.width, height: video.height };

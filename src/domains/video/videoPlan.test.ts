@@ -204,8 +204,11 @@ test("a draft that is still out of range after three attempts gets two more rewr
   const broken = { ...orderedPlan(50), title: "" };
   const saved = fakeCodex([broken, broken, orderedPlan(64), narrationOnly(64), narrationOnly(52)]);
   assert.equal((await generateVideoPlan({ source, jobDir: "unused" }, saved.run)).scenes[0].narration.length, 52);
-  const failed = fakeCodex([orderedPlan(64), narrationOnly(64), narrationOnly(64), narrationOnly(64), narrationOnly(64)]);
-  await assert.rejects(generateVideoPlan({ source, jobDir: "unused" }, failed.run), /240-380/);
+  const long = fakeCodex([orderedPlan(64), narrationOnly(64), narrationOnly(64), narrationOnly(64), narrationOnly(64)]);
+  assert.equal((await generateVideoPlan({ source, jobDir: "unused" }, long.run)).scenes[0].narration.length, 64);
+  assert.equal(long.calls.length, 5);
+  const failed = fakeCodex([orderedPlan(30), narrationOnly(30), narrationOnly(30), narrationOnly(30), narrationOnly(30)]);
+  await assert.rejects(generateVideoPlan({ source, jobDir: "unused" }, failed.run), /240-440/);
   assert.equal(failed.calls.length, 5);
   const structural = fakeCodex([broken, broken, broken]);
   await assert.rejects(generateVideoPlan({ source, jobDir: "unused" }, structural.run));
@@ -215,15 +218,21 @@ test("a draft that is still out of range after three attempts gets two more rewr
   assert.equal(usable.calls.length, 3);
 });
 
-test("duration recovery accepts only narration within 10% of the requested length", async () => {
+test("duration recovery accepts narration that fits 70 seconds and never throws away the best usable rewrite", async () => {
   const previousPlan = orderedPlan(60);
   const input = { source, jobDir: "unused", targetCharacters: 300, previousPlan };
-  const codex = fakeCodex([narrationOnly(56), narrationOnly(54)]);
+  const wide = fakeCodex([narrationOnly(58)]);
+  assert.equal((await generateVideoPlan(input, wide.run)).scenes[0].narration.length, 58);
+  const codex = fakeCodex([narrationOnly(44), narrationOnly(47)]);
   const plan = await generateVideoPlan(input, codex.run);
-  assert.equal(plan.scenes[0].narration.length, 54);
+  assert.equal(plan.scenes[0].narration.length, 47);
   assert.deepEqual(codex.calls.map((call) => call.logLabel), ["video-recovery-1", "video-recovery-2"]);
-  assert.match(codex.calls[1].prompt, /Total now 336 characters/);
-  await assert.rejects(generateVideoPlan(input, fakeCodex([narrationOnly(56), narrationOnly(56), narrationOnly(56)]).run), /within 10% of 300/);
+  assert.match(codex.calls[1].prompt, /Total now 264 characters/);
+  const shorter = { ...input, targetCharacters: 250 };
+  const missed = fakeCodex([narrationOnly(56), narrationOnly(55), narrationOnly(57)]);
+  assert.equal((await generateVideoPlan(shorter, missed.run)).scenes[0].narration.length, 55);
+  await assert.rejects(generateVideoPlan(shorter, fakeCodex([narrationOnly(62), narrationOnly(61), narrationOnly(63)]).run), /225-291 characters, aiming at 250/);
+  await assert.rejects(generateVideoPlan(shorter, fakeCodex([narrationOnly(30), narrationOnly(30), narrationOnly(30)]).run), /240-440/);
 });
 
 test("scene length targets add up to the total and stay in range", () => {
@@ -233,4 +242,20 @@ test("scene length targets add up to the total and stay in range", () => {
   const targets = sceneCharacterTargets(plan, 310, 38, 62);
   assert.equal(targets.reduce((sum, count) => sum + count, 0), 310);
   assert.ok(targets.every((count) => count >= 38 && count <= 62));
+});
+
+test("the character limit is 440, but stays 380 when a scene is longer than 65", () => {
+  const plan = planWith(48);
+  const withLengths = (lengths: number[]) => ({
+    ...plan,
+    scenes: lengths.map((length, index) => {
+      const narration = String.fromCharCode(0x3042 + index).repeat(length);
+      return { ...plan.scenes[index % 6], narration, captionPhrases: deriveCaptionPhrases(narration) };
+    })
+  });
+  assert.doesNotThrow(() => videoPlanSchema.parse(withLengths([55, 55, 55, 55, 55, 55, 55, 55])));
+  assert.throws(() => videoPlanSchema.parse(withLengths([56, 55, 55, 55, 55, 55, 55, 55])), /240-440 characters; got 441/);
+  assert.doesNotThrow(() => videoPlanSchema.parse(withLengths([66, 62, 63, 63, 63, 63])));
+  assert.throws(() => videoPlanSchema.parse(withLengths([66, 63, 63, 63, 63, 63])), /240-380 characters; got 381/);
+  assert.throws(() => videoPlanSchema.parse(withLengths([40, 40, 40, 40, 40, 39])), /got 239/);
 });
