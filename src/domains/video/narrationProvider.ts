@@ -5,17 +5,15 @@ import { spawnCli } from "../../shared/cliProcess.js";
 import { normalizeNarrationForTts } from "./japaneseNarration.js";
 import {
   GEMINI_TTS_PROVIDER_ID,
-  GeminiQuotaError,
   addUsage,
   fileUsageStore,
   jstDate,
-  synthesizeChunk,
   synthesizeWithGemini,
   withinDailyLimit,
-  type FetchLike,
-  type GeminiTtsSettings,
   type UsageStore
 } from "./geminiNarration.js";
+
+import { GeminiTtsClient } from "./geminiClient.js";
 
 export const KOKORO_JA_PROVIDER_ID = "kokoro-misaki-ja";
 
@@ -69,9 +67,8 @@ class KokoroMisakiJaNarrationProvider implements NarrationProvider {
 }
 
 export type GeminiNarrationDeps = {
-  settings: GeminiTtsSettings;
+  client: GeminiTtsClient;
   maxCharsPerDay: number;
-  fetchImpl: FetchLike;
   usage: UsageStore;
   fallback: NarrationProvider;
   now: () => Date;
@@ -96,7 +93,10 @@ export class GeminiNarrationProvider implements NarrationProvider {
       return this.useFallback(input);
     }
     try {
-      const { chars } = await synthesizeWithGemini({ text, outputPath: input.outputPath }, this.deps.settings, this.deps.fetchImpl);
+      const { chars } = await synthesizeWithGemini(
+        { text, outputPath: input.outputPath },
+        async (chunk) => (await this.deps.client.synthesize(chunk)).wav
+      );
       await this.deps.usage.write(addUsage(usage, today, chars)).catch(() => {});
       return { providerId: this.id };
     } catch (error) {
@@ -111,10 +111,7 @@ export class GeminiNarrationProvider implements NarrationProvider {
   }
 }
 
-export type SceneNarratorDeps = Omit<GeminiNarrationDeps, "fallback"> & { sleep: (ms: number) => Promise<void> };
-
-const MAX_QUOTA_WAITS = 3;
-const MAX_QUOTA_WAIT_SEC = 90;
+export type SceneNarratorDeps = Omit<GeminiNarrationDeps, "fallback"> & { model: string; voice: string };
 
 /** 合成済みの場面を残しておく場所。やり直しのときに同じ場面へ二重に課金しない。 */
 export type SceneAudioStore = {
@@ -128,15 +125,17 @@ export type SceneAudioStore = {
  */
 export class GeminiSceneNarrator {
   readonly id = GEMINI_TTS_PROVIDER_ID;
+  /** 有料のキーで合成した場面の数。 */
+  paidRequests = 0;
 
   constructor(private readonly deps: SceneNarratorDeps) {}
 
   get model(): string {
-    return this.deps.settings.model;
+    return this.deps.model;
   }
 
   get voice(): string {
-    return this.deps.settings.voice;
+    return this.deps.voice;
   }
 
   async synthesizeScenes(texts: string[], store?: SceneAudioStore): Promise<Buffer[]> {
@@ -151,7 +150,8 @@ export class GeminiSceneNarrator {
     try {
       for (const [index, text] of texts.entries()) {
         if (wavs[index]) continue;
-        const wav = await this.synthesizeWithRetry(text);
+        const { wav, paid } = await this.deps.client.synthesize(text);
+        if (paid) this.paidRequests += 1;
         sent += text.length;
         wavs[index] = wav;
         await store?.save(index, text, wav);
@@ -161,34 +161,12 @@ export class GeminiSceneNarrator {
     }
     return wavs as Buffer[];
   }
-
-  private async synthesizeWithRetry(text: string): Promise<Buffer> {
-    let failures = 0;
-    let waits = 0;
-    for (;;) {
-      try {
-        return await synthesizeChunk(text, this.deps.settings, this.deps.fetchImpl);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (error instanceof GeminiQuotaError) {
-          const waitSec = error.retryAfterSec ?? 60;
-          if (error.daily || waitSec > MAX_QUOTA_WAIT_SEC || waits >= MAX_QUOTA_WAITS) throw error;
-          waits += 1;
-          this.deps.log(`${message}; waiting ${Math.ceil(waitSec) + 1}s`);
-          await this.deps.sleep((Math.ceil(waitSec) + 1) * 1_000);
-          continue;
-        }
-        if (failures >= 1) throw error;
-        failures += 1;
-        this.deps.log(`scene failed; retrying once: ${message}`);
-      }
-    }
-  }
 }
 
 // HyperFrames remains the video renderer, but its generic eSpeak-based TTS path is intentionally unused.
 export const kokoroProvider: NarrationProvider = new KokoroMisakiJaNarrationProvider();
 let geminiProvider: NarrationProvider | undefined;
+let geminiClient: GeminiTtsClient | undefined;
 let warnedMissingKey = false;
 
 function geminiDeps(): SceneNarratorDeps | undefined {
@@ -201,20 +179,25 @@ function geminiDeps(): SceneNarratorDeps | undefined {
     }
     return undefined;
   }
-  return {
-    settings: {
-      apiKey: tts.gemini.apiKey,
-      model: tts.gemini.model,
-      voice: tts.gemini.voice,
-      style: tts.gemini.style,
-      timeoutMs: tts.gemini.timeoutMs
-    },
-    maxCharsPerDay: tts.gemini.maxCharsPerDay,
+  const { model, voice, style, timeoutMs, apiKey, paidApiKey } = tts.gemini;
+  const log = (message: string) => console.warn(`[tts] gemini ${message}`);
+  // 無料枠を使い切ったかどうかを、毎日の音声と動画で共有する
+  geminiClient ??= new GeminiTtsClient({
+    settings: { apiKey, model, voice, style, timeoutMs },
+    paidApiKey,
     fetchImpl: (url, init) => fetch(url, init),
-    usage: fileUsageStore(path.resolve(".runtime", "tts-usage.json")),
     now: () => new Date(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    log: (message) => console.warn(`[tts] gemini ${message}`)
+    log
+  });
+  return {
+    client: geminiClient,
+    model,
+    voice,
+    maxCharsPerDay: tts.gemini.maxCharsPerDay,
+    usage: fileUsageStore(path.resolve(".runtime", "tts-usage.json")),
+    now: () => new Date(),
+    log
   };
 }
 

@@ -220,14 +220,13 @@ export async function synthesizeChunk(text: string, settings: GeminiTtsSettings,
 /** 原稿全体を合成して WAV ファイルに書く。戻り値は送った文字数。 */
 export async function synthesizeWithGemini(
   input: { text: string; outputPath: string },
-  settings: GeminiTtsSettings,
-  fetchImpl: FetchLike
+  synthesize: (text: string) => Promise<Buffer>
 ): Promise<{ chars: number }> {
   const text = input.text.trim();
   if (!text) throw new Error("narration is empty");
   const chunks = splitNarration(text);
   const wavs: Buffer[] = [];
-  for (const chunk of chunks) wavs.push(await synthesizeChunk(chunk, settings, fetchImpl));
+  for (const chunk of chunks) wavs.push(await synthesize(chunk));
   await mkdir(path.dirname(input.outputPath), { recursive: true });
   await writeFile(input.outputPath, wavs.length === 1 ? wavs[0]! : concatWavs(wavs));
   return { chars: chunks.reduce((sum, chunk) => sum + chunk.length, 0) };

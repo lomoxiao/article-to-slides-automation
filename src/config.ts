@@ -70,6 +70,8 @@ const envSchema = z.object({
     z.enum(["kokoro", "gemini"]).default("kokoro")
   ),
   GEMINI_API_KEY: z.preprocess((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined), z.string().optional()),
+  // 課金を有効にした別プロジェクトのキー。GEMINI_API_KEY(無料枠)が1日の上限に達したときだけ使う
+  GEMINI_PAID_API_KEY: z.preprocess((v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined), z.string().optional()),
   GEMINI_TTS_MODEL: z.preprocess(
     (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined),
     z.string().regex(/^[a-z0-9.-]+$/).default("gemini-3.8-flash-lite-tts")
@@ -314,6 +316,7 @@ export const config = {
     provider: env.TTS_PROVIDER,
     gemini: {
       apiKey: env.GEMINI_API_KEY,
+      paidApiKey: env.GEMINI_PAID_API_KEY,
       model: env.GEMINI_TTS_MODEL,
       voice: env.GEMINI_TTS_VOICE,
       style: env.GEMINI_TTS_STYLE,

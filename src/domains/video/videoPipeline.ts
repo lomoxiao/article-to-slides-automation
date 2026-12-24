@@ -288,7 +288,7 @@ async function synthesizeNarration(
   if (narrator) {
     try {
       const groups = await synthesizeSceneGroups(job, plan, narrator);
-      const ttsUsed = { provider: narrator.id, model: narrator.model, voice: narrator.voice };
+      const ttsUsed = { provider: narrator.id, model: narrator.model, voice: narrator.voice, paidRequests: narrator.paidRequests };
       return { job: await updateVideoJob(job, { ttsUsed, ttsFallbackReason: undefined }), groups, narrator };
     } catch (error) {
       ttsFallbackReason = (error instanceof Error ? error.message : String(error)).slice(0, 2_000);
