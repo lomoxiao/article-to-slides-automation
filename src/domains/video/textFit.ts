@@ -12,18 +12,21 @@ export function textUnits(text: string): number {
 }
 
 const phrasesOf = (text: string): string[] => text.match(/[^ぁ-ん、。]*[ぁ-ん]*[、。]?/g) ?? [];
+/** 送り仮名の後では切らない区切り方。Chrome は「使い方が」「速さ設計と」をひとまとまりで送ることがある。 */
+const longPhrasesOf = (text: string): string[] => text.split(/(?<=[はがをにでとのもへや、。])(?=[^ぁ-ん、。])/);
 
 /** 折り返されずに枠からはみ出しうる、短い文節の最大幅(em)。 */
 export function unbreakableUnits(text: string): number {
   return Math.max(0, ...phrasesOf(text).map(textUnits).filter((units) => units <= 6));
 }
 
-/** 文節で折り返したときの行数。文節は「ひらがなの後で字種が変わる所」で近似する。 */
-function phraseLines(text: string, perLine: number): number {
+const segmenter = new Intl.Segmenter("ja", { granularity: "word" });
+
+/** 文節で折り返したときの行数。1 行に入らない文節は語で折り返す。 */
+function phraseLines(phrases: string[], perLine: number): number {
   let lines = 1;
   let used = 0;
-  for (const phrase of phrasesOf(text)) {
-    const units = textUnits(phrase);
+  const place = (units: number) => {
     if (used > 0 && used + units > perLine) {
       lines += 1;
       used = 0;
@@ -31,6 +34,14 @@ function phraseLines(text: string, perLine: number): number {
     const overflow = Math.max(0, Math.ceil(units / perLine) - 1);
     lines += overflow;
     used += units - overflow * perLine;
+  };
+  for (const phrase of phrases) {
+    if (textUnits(phrase) <= perLine) place(textUnits(phrase));
+    else {
+      if (used > 0) lines += 1;
+      used = 0;
+      for (const { segment } of segmenter.segment(phrase)) place(textUnits(segment));
+    }
   }
   return lines;
 }
@@ -40,7 +51,7 @@ export function estimateLines(text: string, size: number, width: number): number
   const perLine = (width * 0.98) / size;
   if ((text.match(/[A-Za-z0-9._-]+/g) ?? []).some((word) => textUnits(word) > perLine)) return Infinity;
   const units = textUnits(text);
-  return units <= perLine ? 1 : Math.max(phraseLines(text, perLine), Math.ceil(units / Math.max(1, perLine - 1.4)));
+  return units <= perLine ? 1 : Math.max(phraseLines(phrasesOf(text), perLine), phraseLines(longPhrasesOf(text), perLine), Math.ceil(units / Math.max(1, perLine - 1.4)));
 }
 
 function largest(max: number, min: number, fits: (size: number) => boolean): number {
@@ -48,9 +59,12 @@ function largest(max: number, min: number, fits: (size: number) => boolean): num
   return min;
 }
 
-/** 決めた行数に収まる最大の文字サイズ。 */
-export function fitText(text: string, box: { width: number; lines: number; max: number; min: number }): number {
-  return largest(box.max, box.min, (size) => estimateLines(text, size, box.width) <= box.lines);
+/** 決めた行数と、枠があればその高さ(行間 1.25)に収まる最大の文字サイズ。 */
+export function fitText(text: string, box: { width: number; lines: number; max: number; min: number; height?: number }): number {
+  return largest(box.max, box.min, (size) => {
+    const lines = estimateLines(text, size, box.width);
+    return lines <= box.lines && lines * size * 1.25 <= (box.height ?? Infinity);
+  });
 }
 
 export type FitItem = { label: string; detail?: string };

@@ -51,7 +51,8 @@ class Canvas {
     const id = this.nextId();
     this.html += `<div id="${id}" class="shape ${tone} ${options.className ?? ""}" style="left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px;${options.style ?? ""}">${content ? `<div class="content">${content}</div>` : ""}</div>`;
     this.reveal(`#${id}`, reveal, at, 0.8);
-    if (content && reveal !== "fade") this.tween(`#${id} .content`, "{opacity:0}", "{opacity:1", at + 0.4, 0.4, "none");
+    // 地の色が薄いうちに文字を出すと、その一瞬が色の検査で不合格になる。
+    if (content && (reveal !== "fade" || tone)) this.tween(`#${id} .content`, "{opacity:0}", "{opacity:1", at + (reveal === "fade" ? 0.5 : 0.4), 0.4, "none");
   }
 
   disc(cx: number, cy: number, radius: number, tone: Tone, content: string, at: number): void {
@@ -371,7 +372,7 @@ function drawNetwork(canvas: Canvas, { nodes, edges }: Of<"topology">): void {
     canvas.shape({ x, y, w: 72, h: 72 }, "na", only(String(index + 1), 46), canvas.beat(index, nodes.length) + 0.15, "pop", { className: "center" });
   });
   const edgeWidth = Math.floor((WIDTH - gap * (edgeColumns - 1)) / edgeColumns);
-  const size = Math.min(...labels.map((label) => fitText(label, { width: edgeWidth - 50, lines: 2, max: 40, min: 24 })));
+  const size = Math.min(...labels.map((label) => fitText(label, { width: edgeWidth - 50, height: edgeHeight - 4, lines: 2, max: 40, min: 20 })));
   const top = TOP + rows * (height + gap) + 8;
   edges.forEach((edge, index) => {
     canvas.shape({ x: LEFT + (index % edgeColumns) * (edgeWidth + gap), y: top + Math.floor(index / edgeColumns) * (edgeHeight + gap), w: edgeWidth, h: edgeHeight }, edge.state === "removed" ? "re" : "quiet", only(labels[index], size), canvas.duration * 0.5, "right", { style: "padding:0 24px;" });
@@ -524,9 +525,9 @@ function drawMetric(canvas: Canvas, value: string, label: string, supporting: st
   canvas.shape({ x, y: TOP, w, h: labelHeight }, "te", block({ label }, fitItems([{ label }], { width: w - 100, height: labelHeight - 40, max: 130 })), 1.3, "right", { style: "padding:0 50px;" });
   const supportingTop = TOP + labelHeight + 20;
   const supportingHeight = comparison ? 230 : HEIGHT - labelHeight - 20;
-  const size = fitText(supporting, { width: w - 20, lines: comparison ? 3 : 4, max: 58, min: 38 });
+  const size = fitText(supporting, { width: w - 20, lines: comparison ? 3 : 4, max: comparison ? 54 : 58, min: 38 });
   canvas.shape({ x, y: supportingTop, w, h: supportingHeight }, "", `<small style="font-size:${size}px;line-height:1.4">${escapeHtml(supporting)}</small>`, 1.9, "fade");
-  if (comparison) canvas.shape({ x, y: TOP + HEIGHT - 190, w, h: 190 }, "na", only(comparison, fitText(comparison, { width: w - 100, lines: 2, max: 84, min: 40 })), 2.4, "right", { style: "padding:0 50px;" });
+  if (comparison) canvas.shape({ x, y: TOP + HEIGHT - 190, w, h: 190 }, "na", only(comparison, fitText(comparison, { width: w - 100, height: 160, lines: 2, max: 84, min: 40 })), 2.4, "right", { style: "padding:0 50px;" });
 }
 
 function ringPath(cx: number, cy: number, radius: number, from: number, to: number): string {
