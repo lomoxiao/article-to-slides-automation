@@ -301,10 +301,20 @@ async function synthesizeNarration(
 }
 
 async function synthesizeSceneGroups(job: VideoJob, plan: VideoPlan, narrator: GeminiSceneNarrator): Promise<PhraseAudio[][]> {
-  const wavs = await narrator.synthesizeScenes(plan.scenes.map((scene) => scene.captionPhrases.join("")));
+  const scenePath = (sceneIndex: number) => path.join(job.jobDir, "audio", `scene-${String(sceneIndex + 1).padStart(2, "0")}.gemini.wav`);
+  const label = (text: string) => JSON.stringify({ model: narrator.model, voice: narrator.voice, text });
+  const wavs = await narrator.synthesizeScenes(plan.scenes.map((scene) => scene.captionPhrases.join("")), {
+    load: async (sceneIndex, text) => {
+      const saved = await readFile(`${scenePath(sceneIndex)}.json`, "utf8").catch(() => undefined);
+      return saved === label(text) ? readFile(scenePath(sceneIndex)) : undefined;
+    },
+    save: async (sceneIndex, text, wav) => {
+      await writeFile(scenePath(sceneIndex), wav);
+      await writeFile(`${scenePath(sceneIndex)}.json`, label(text), "utf8");
+    }
+  });
   const groups: PhraseAudio[][] = [];
   for (const [sceneIndex, wav] of wavs.entries()) {
-    await writeFile(path.join(job.jobDir, "audio", `scene-${String(sceneIndex + 1).padStart(2, "0")}.gemini.wav`), wav);
     const phrases = plan.scenes[sceneIndex].captionPhrases;
     const group: PhraseAudio[] = [];
     for (const [phraseIndex, audio] of splitSceneAudio(wav, phrases).entries()) {

@@ -159,6 +159,7 @@ test("切り替え: 1日の上限を超えるなら Gemini を呼ばずに Kokor
 function sceneNarrator(responses: Parameters<typeof fakeFetch>[0], usage: Record<string, number> = {}) {
   let stored = usage;
   const logs: string[] = [];
+  const sleeps: number[] = [];
   const { fetchImpl, calls } = fakeFetch(responses);
   const narrator = new GeminiSceneNarrator({
     settings,
@@ -166,9 +167,10 @@ function sceneNarrator(responses: Parameters<typeof fakeFetch>[0], usage: Record
     fetchImpl,
     usage: { read: async () => stored, write: async (next) => { stored = next; } },
     now: () => new Date("2026-11-18T03:00:00Z"),
+    sleep: async (ms) => { sleeps.push(ms); },
     log: (message) => logs.push(message)
   });
-  return { narrator, calls, logs, usage: () => stored };
+  return { narrator, calls, logs, sleeps, usage: () => stored };
 }
 
 test("動画: 場面ごとに 1 回ずつ合成し、使った文字数を記録する", async () => {
@@ -191,4 +193,31 @@ test("動画: 全場面の合計が 1 日の上限を超えるなら、1 回も�
   const setup = sceneNarrator([], { "2026-11-18": 19990 });
   await assert.rejects(setup.narrator.synthesizeScenes(["一場面目。", "二場面目です。"]), /daily limit/);
   assert.equal(setup.calls.length, 0);
+});
+
+const quotaResponse = (quotaId: string, retryDelay?: string) => ({
+  ok: false,
+  status: 429,
+  body: JSON.stringify({ error: { code: 429, details: [{ violations: [{ quotaId, quotaValue: "10" }] }, ...(retryDelay ? [{ retryDelay }] : [])] } })
+});
+
+test("動画: 1 分あたりの上限なら指定の秒数だけ待って続け、1 日の上限なら待たずに例外", async () => {
+  const minute = sceneNarrator([quotaResponse("GenerateRequestsPerMinutePerProjectPerModel", "36.2s"), { body: okResponse(wav([1])) }]);
+  assert.equal((await minute.narrator.synthesizeScenes(["一場面目。"])).length, 1);
+  assert.deepEqual(minute.sleeps, [38_000]);
+  const day = sceneNarrator([quotaResponse("GenerateRequestsPerDayPerProjectPerModel", "36s")]);
+  await assert.rejects(day.narrator.synthesizeScenes(["一場面目。"]), /PerDay.*=10/);
+  assert.deepEqual(day.sleeps, []);
+});
+
+test("動画: 合成済みの場面は送り直さない", async () => {
+  const setup = sceneNarrator([{ body: okResponse(wav([2])) }]);
+  const saved: number[] = [];
+  const wavs = await setup.narrator.synthesizeScenes(["一場面目。", "二場面目です。"], {
+    load: async (index) => (index === 0 ? wav([1]) : undefined),
+    save: async (index) => { saved.push(index); }
+  });
+  assert.equal(wavs.length, 2);
+  assert.deepEqual(saved, [1]);
+  assert.equal(setup.usage()["2026-11-18"], 7);
 });

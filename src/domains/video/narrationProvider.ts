@@ -5,6 +5,7 @@ import { spawnCli } from "../../shared/cliProcess.js";
 import { normalizeNarrationForTts } from "./japaneseNarration.js";
 import {
   GEMINI_TTS_PROVIDER_ID,
+  GeminiQuotaError,
   addUsage,
   fileUsageStore,
   jstDate,
@@ -110,7 +111,16 @@ export class GeminiNarrationProvider implements NarrationProvider {
   }
 }
 
-export type SceneNarratorDeps = Omit<GeminiNarrationDeps, "fallback">;
+export type SceneNarratorDeps = Omit<GeminiNarrationDeps, "fallback"> & { sleep: (ms: number) => Promise<void> };
+
+const MAX_QUOTA_WAITS = 3;
+const MAX_QUOTA_WAIT_SEC = 90;
+
+/** 合成済みの場面を残しておく場所。やり直しのときに同じ場面へ二重に課金しない。 */
+export type SceneAudioStore = {
+  load: (sceneIndex: number, text: string) => Promise<Buffer | undefined>;
+  save: (sceneIndex: number, text: string, wav: Buffer) => Promise<void>;
+};
 
 /**
  * 動画のナレーションを場面ごとに Gemini で合成する。途中で声が変わらないように、
@@ -129,32 +139,49 @@ export class GeminiSceneNarrator {
     return this.deps.settings.voice;
   }
 
-  async synthesizeScenes(texts: string[]): Promise<Buffer[]> {
+  async synthesizeScenes(texts: string[], store?: SceneAudioStore): Promise<Buffer[]> {
     const today = jstDate(this.deps.now());
-    const total = texts.reduce((sum, text) => sum + text.length, 0);
+    const wavs = await Promise.all(texts.map((text, index) => store?.load(index, text)));
+    const total = texts.reduce((sum, text, index) => sum + (wavs[index] ? 0 : text.length), 0);
     const usage = await this.deps.usage.read();
     if (!withinDailyLimit(usage, today, total, this.deps.maxCharsPerDay)) {
       throw new Error(`Gemini TTS daily limit reached (${usage[today] ?? 0}/${this.deps.maxCharsPerDay} chars)`);
     }
-    const wavs: Buffer[] = [];
     let sent = 0;
     try {
-      for (const text of texts) {
-        wavs.push(await this.synthesizeWithRetry(text));
+      for (const [index, text] of texts.entries()) {
+        if (wavs[index]) continue;
+        const wav = await this.synthesizeWithRetry(text);
         sent += text.length;
+        wavs[index] = wav;
+        await store?.save(index, text, wav);
       }
     } finally {
       if (sent > 0) await this.deps.usage.write(addUsage(await this.deps.usage.read(), today, sent)).catch(() => {});
     }
-    return wavs;
+    return wavs as Buffer[];
   }
 
   private async synthesizeWithRetry(text: string): Promise<Buffer> {
-    try {
-      return await synthesizeChunk(text, this.deps.settings, this.deps.fetchImpl);
-    } catch (error) {
-      this.deps.log(`scene failed; retrying once: ${error instanceof Error ? error.message : String(error)}`);
-      return synthesizeChunk(text, this.deps.settings, this.deps.fetchImpl);
+    let failures = 0;
+    let waits = 0;
+    for (;;) {
+      try {
+        return await synthesizeChunk(text, this.deps.settings, this.deps.fetchImpl);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (error instanceof GeminiQuotaError) {
+          const waitSec = error.retryAfterSec ?? 60;
+          if (error.daily || waitSec > MAX_QUOTA_WAIT_SEC || waits >= MAX_QUOTA_WAITS) throw error;
+          waits += 1;
+          this.deps.log(`${message}; waiting ${Math.ceil(waitSec) + 1}s`);
+          await this.deps.sleep((Math.ceil(waitSec) + 1) * 1_000);
+          continue;
+        }
+        if (failures >= 1) throw error;
+        failures += 1;
+        this.deps.log(`scene failed; retrying once: ${message}`);
+      }
     }
   }
 }
@@ -186,6 +213,7 @@ function geminiDeps(): SceneNarratorDeps | undefined {
     fetchImpl: (url, init) => fetch(url, init),
     usage: fileUsageStore(path.resolve(".runtime", "tts-usage.json")),
     now: () => new Date(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     log: (message) => console.warn(`[tts] gemini ${message}`)
   };
 }
