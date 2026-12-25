@@ -128,7 +128,7 @@ export async function processSlideJob(
       await upsertSlideArtifact({
         originalUrl: getPrimaryJobUrl(completedJob),
         title: getSlideDataTitle(renderedSlideData),
-        overwriteTitle: true,
+        replaceNonJapaneseTitle: true,
         headline: getSlideDataHeadline(renderedSlideData) ?? completedJob.focus,
         slidesStatus: "completed",
         slidesUrl: deckUrl,

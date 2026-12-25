@@ -12,20 +12,36 @@ export function isPlaceholderTitle(title: string | null | undefined, canonicalUr
   return !value || value === getUrlHost(canonicalUrl) || isUrlLike(value, canonicalUrl);
 }
 
+/** ひらがな・カタカナ・漢字が1文字でも入っているか。英字の多い製品名入りのタイトルも日本語とみなす。 */
+export function hasJapanese(title: string): boolean {
+  return /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(title);
+}
+
+/**
+ * 今のタイトルがあるときの扱い。
+ * - always: 必ず置き換える(束・深掘り・1日のまとめの「作成中」→正式なタイトル)
+ * - unless-japanese: 日本語が入っていれば残し、英語なら置き換える(スライド完成時)
+ * 指定が無ければ、仮のタイトルのときだけ埋める。
+ */
+export type TitleOverwrite = "always" | "unless-japanese";
+
 export type TitleChange = {
   current: string | null | undefined;
   candidate: string | undefined;
   canonicalUrl: string;
-  /** 今のタイトルがあっても置き換える(スライド完成時と、束・深掘り・1日のまとめの登録だけ)。 */
-  overwrite?: boolean;
+  overwrite?: TitleOverwrite;
 };
 
 /** 書き込むタイトルを返す。変えないときは undefined。 */
-export function resolveTitleChange({ current, candidate, canonicalUrl, overwrite = false }: TitleChange): string | undefined {
+export function resolveTitleChange({ current, candidate, canonicalUrl, overwrite }: TitleChange): string | undefined {
   const currentTitle = current?.trim() ?? "";
   const candidateTitle = candidate?.trim() ?? "";
   const usable = candidateTitle !== "" && !isUrlLike(candidateTitle, canonicalUrl);
-  if (usable && (overwrite || isPlaceholderTitle(currentTitle, canonicalUrl))) {
+  const replaceable =
+    isPlaceholderTitle(currentTitle, canonicalUrl) ||
+    overwrite === "always" ||
+    (overwrite === "unless-japanese" && !hasJapanese(currentTitle));
+  if (usable && replaceable) {
     return candidateTitle === currentTitle ? undefined : candidateTitle;
   }
   if (currentTitle) return undefined;

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Database } from "firebase-admin/database";
-import { isPlaceholderTitle, resolveTitleChange } from "./articleTitle.js";
+import { hasJapanese, isPlaceholderTitle, resolveTitleChange } from "./articleTitle.js";
 import {
   registerArticle,
   replacePlaceholderTitle,
@@ -46,11 +46,11 @@ function fakeDb(initial?: Article) {
 
 const manga = (url: string, title?: string) => ({ articleUrl: url, deckUrl: "", status: "processing" as const, title });
 const video = (url: string, title?: string) => ({ articleUrl: url, videoUrl: "", status: "processing" as const, title });
-const slides = (url: string, title?: string, overwriteTitle?: boolean) => ({
+const slides = (url: string, title?: string, completed?: boolean) => ({
   originalUrl: url,
-  slidesStatus: overwriteTitle ? ("completed" as const) : ("processing" as const),
+  slidesStatus: completed ? ("completed" as const) : ("processing" as const),
   title,
-  overwriteTitle
+  replaceNonJapaneseTitle: completed
 });
 
 test("空・サイト名・URL は仮のタイトルとして扱う", () => {
@@ -64,7 +64,11 @@ test("空・サイト名・URL は仮のタイトルとして扱う", () => {
 });
 
 test("URL の候補は、上書き指定があっても書かない", () => {
-  assert.equal(resolveTitleChange({ current: JA, candidate: X_URL, canonicalUrl: X_URL, overwrite: true }), undefined);
+  assert.equal(resolveTitleChange({ current: JA, candidate: X_URL, canonicalUrl: X_URL, overwrite: "always" }), undefined);
+  assert.equal(
+    resolveTitleChange({ current: "English title", candidate: X_URL, canonicalUrl: X_URL, overwrite: "unless-japanese" }),
+    undefined
+  );
   assert.equal(resolveTitleChange({ current: "x.com", candidate: X_URL, canonicalUrl: X_URL }), undefined);
   assert.equal(resolveTitleChange({ current: "", candidate: X_URL, canonicalUrl: X_URL }), "x.com");
 });
@@ -95,12 +99,71 @@ test("仮のタイトルなら、漫画・動画・スライド開始時に元�
   }
 });
 
-test("スライド完成時は今のタイトルを置き換え、スライドにタイトルが無ければ変えない", async () => {
+test("ひらがな・カタカナ・漢字が1文字でもあれば日本語とみなす", () => {
+  for (const title of ["まとめ", "ガイド", "入門", "ｶﾞｲﾄﾞ", "Claude Code × Codex 入門", "国内AIエージェント動向｜Yasuhito Morimoto"]) {
+    assert.equal(hasJapanese(title), true, title);
+  }
+  for (const title of ["", "How the team uses Artifacts", "GPT-5.6 — What's new? 🚀", "Ｆｕｌｌ ｗｉｄｔｈ"]) {
+    assert.equal(hasJapanese(title), false, title);
+  }
+});
+
+test("スライド完成時: 英語・URL・空・サイト名は、スライドのタイトルに置き換える", async () => {
+  for (const current of ["How the Claude Code team uses Artifacts", X_URL, "", "x.com"]) {
+    const { db, state } = fakeDb({ title: current });
+    await upsertSlideArtifact(slides(X_URL, JA, true), db);
+    assert.equal(state.article?.title, JA, current);
+  }
+  const created = fakeDb();
+  await upsertSlideArtifact(slides(X_URL, JA, true), created.db);
+  assert.equal(created.state.article?.title, JA);
+});
+
+test("スライド完成時: 日本語の元タイトルは、英字が多くても残す", async () => {
+  for (const current of [
+    "みずほFGがAIエージェント3000体構想",
+    "Claude Codeを2時間おきに回してVS Code拡張mdエディタを育てるLoop Engineering実践",
+    "Claude Code × Codex 入門"
+  ]) {
+    const { db, state } = fakeDb({ title: current });
+    await upsertSlideArtifact(slides(WEB_URL, JA, true), db);
+    assert.equal(state.article?.title, current);
+    assert.ok(!("title" in state.updates[0]));
+    assert.equal((state.article?.slides as { status: string }).status, "completed");
+  }
+});
+
+test("スライドにタイトルが無ければ、完成時も今のタイトルを変えない", async () => {
   const { db, state } = fakeDb({ title: "Original title" });
-  await upsertSlideArtifact(slides(X_URL, JA, true), db);
-  assert.equal(state.article?.title, JA);
-  await upsertSlideArtifact(slides(X_URL, undefined, true), db);
-  assert.equal(state.article?.title, JA);
+  await upsertSlideArtifact(slides(WEB_URL, undefined, true), db);
+  assert.equal(state.article?.title, "Original title");
+});
+
+test("同時に生成: スライド完成の書き込み中に日本語の元タイトルが入ったら、それを残す", async () => {
+  const { db, state, hooks } = fakeDb({ title: "example.com" });
+  hooks.afterGet = () => {
+    state.article = { ...state.article, title: "元記事" };
+  };
+  await upsertSlideArtifact(slides(WEB_URL, JA, true), db);
+  assert.equal(state.article?.title, "元記事");
+});
+
+test("依頼から完成まで: 日本語の記事は元タイトル、英語と X の記事はスライドのタイトルになる", async () => {
+  for (const [url, source, expected] of [
+    [WEB_URL, "元記事のタイトル", "元記事のタイトル"],
+    [WEB_URL, "Original title", JA],
+    [X_URL, X_URL, JA]
+  ]) {
+    const { db, state } = fakeDb();
+    await registerArticle({ url, registeredFrom: "viewer-url" }, db);
+    await upsertVideoArtifact(video(url), db);
+    await upsertMangaArtifact(manga(url), db);
+    await upsertSlideArtifact(slides(url, source), db);
+    await upsertSlideArtifact(slides(url, JA, true), db);
+    await upsertVideoArtifact(video(url), db);
+    await upsertMangaArtifact(manga(url, source), db);
+    assert.equal(state.article?.title, expected);
+  }
 });
 
 test("同時に生成: 漫画が読んだ直後にスライドが完成しても、日本語タイトルが残る", async () => {
