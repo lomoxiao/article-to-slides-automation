@@ -45,7 +45,7 @@ async function writeQueuedViewerState(input: EnqueueMangaGenerationInput): Promi
       status: "processing",
       stage: "preparing",
       statusMessage: "漫画生成の開始を待っています",
-      title: input.sourceTitle || input.focus
+      title: input.sourceTitle
     });
     await clearArtifactDiagnostic(input.url, "manga");
   } catch (error) {

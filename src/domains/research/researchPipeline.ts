@@ -149,7 +149,7 @@ export function defaultResearchDeps(): ResearchDeps {
       }
     },
     store: {
-      register: (input) => registerArticle({ ...input, registeredFrom: "research" }),
+      register: (input) => registerArticle({ ...input, registeredFrom: "research", overwriteTitle: true }),
       saveRequest: upsertResearchRequest,
       saveProgress: upsertResearchProgress,
       saveSources: upsertResearchSources,

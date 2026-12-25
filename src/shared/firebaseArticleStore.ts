@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { createArticleIdentity, getUrlHost, normalizeSlidesUrl } from "./identity.js";
+import type { Database, Reference } from "firebase-admin/database";
+import { isPlaceholderTitle, resolveTitleChange, type TitleChange } from "./articleTitle.js";
+import { createArticleIdentity, normalizeSlidesUrl } from "./identity.js";
 import { chooseText } from "./textUtils.js";
 import { getDb } from "./firebaseAdmin.js";
 
@@ -22,7 +24,9 @@ const registerArticleInputSchema = z.object({
     ),
   title: z.string().trim().max(MAX_TEXT_LENGTH).optional(),
   headline: z.string().trim().max(MAX_TEXT_LENGTH).optional(),
-  registeredFrom: z.string().trim().max(64).optional()
+  registeredFrom: z.string().trim().max(64).optional(),
+  /** 「作成中」から正式なタイトルへ書き換える登録(束・深掘り・1日のまとめ)だけが指定する。 */
+  overwriteTitle: z.boolean().optional()
 });
 
 export type RegisterArticleInput = z.input<typeof registerArticleInputSchema>;
@@ -61,6 +65,27 @@ export async function restoreDeletedArticle(articleUrl: string): Promise<boolean
   return true;
 }
 
+type ArticleDb = Pick<Database, "ref">;
+
+/**
+ * タイトルを更新に含めるか決める。必ず置き換える場合と新規登録は本体の更新にまとめる。
+ * 今のタイトルしだいで変える場合は fill で別に書く(読んでから書くまでの間に、
+ * 同時に動く別の生成が付けたタイトルを消さないため)。
+ */
+function planTitle(change: TitleChange, isNew: boolean): { patch: { title?: string }; fill: boolean } {
+  const title = resolveTitleChange(change);
+  if (title === undefined) return { patch: {}, fill: false };
+  return change.overwrite === "always" || isNew ? { patch: { title }, fill: false } : { patch: {}, fill: true };
+}
+
+async function fillTitle(ref: Reference, change: Omit<TitleChange, "current">): Promise<boolean> {
+  // 手元に値が無い初回は current が null で呼ばれる。その後サーバーの値で呼び直され、undefined なら何も書かない
+  const result = await ref.child("title").transaction((current: unknown) =>
+    resolveTitleChange({ ...change, current: typeof current === "string" ? current : undefined })
+  );
+  return result.committed;
+}
+
 /**
  * Current time as a JST (UTC+9) ISO 8601 string with an explicit offset,
  * e.g. "2026-06-21T02:48:28.000+09:00". `Date.prototype.toISOString` always
@@ -79,25 +104,35 @@ function nowJstIso(): string {
  * Writes ONLY the registration-owned fields via a partial update, so existing
  * `slides` / `manga` artefacts written by the automation pipeline are never
  * clobbered (the keys are simply absent from the patch). On re-registration the
- * record is updated in place — no duplicate node is created — and a stronger
- * title/headline only overwrites a weak (empty / host-only) existing value.
+ * record is updated in place — no duplicate node is created — and the title is
+ * only filled when the existing one is a placeholder (empty / host / URL),
+ * unless `overwriteTitle` is set.
  */
-export async function registerArticle(rawInput: RegisterArticleInput): Promise<RegisterArticleResult> {
+export async function registerArticle(
+  rawInput: RegisterArticleInput,
+  db: ArticleDb = getDb()
+): Promise<RegisterArticleResult> {
   const input = registerArticleInputSchema.parse(rawInput);
   const identity = createArticleIdentity(input.url);
 
-  const ref = getDb().ref(`/articles/${identity.articleId}`);
+  const ref = db.ref(`/articles/${identity.articleId}`);
   const snapshot = await ref.get();
   const existing: ExistingArticle | undefined = snapshot.exists() ? snapshot.val() : undefined;
 
   const now = nowJstIso();
-  const fallbackTitle = getUrlHost(identity.canonicalUrl) || identity.canonicalUrl;
+  const titleChange: TitleChange = {
+    current: existing?.title,
+    candidate: input.title,
+    canonicalUrl: identity.canonicalUrl,
+    overwrite: input.overwriteTitle ? "always" : undefined
+  };
+  const title = planTitle(titleChange, !existing);
 
   const patch: Record<string, unknown> = {
     articleId: identity.articleId,
     canonicalUrl: identity.canonicalUrl,
     originalUrl: existing?.originalUrl || input.url,
-    title: chooseText(input.title, existing?.title, fallbackTitle),
+    ...title.patch,
     source: {
       kind: identity.sourceKind,
       headline: chooseText(input.headline, existing?.source?.headline, "")
@@ -113,6 +148,7 @@ export async function registerArticle(rawInput: RegisterArticleInput): Promise<R
   }
 
   await ref.update(patch);
+  if (title.fill) await fillTitle(ref, titleChange);
 
   return {
     articleId: identity.articleId,
@@ -143,6 +179,8 @@ export type UpsertSlideArtifactInput = {
   originalUrl?: string;
   canonicalUrl?: string;
   title?: string;
+  /** スライド完成時に指定する。今のタイトルに日本語が無ければ、スライドのタイトルに置き換える。 */
+  replaceNonJapaneseTitle?: boolean;
   headline?: string;
   slidesStatus: ViewerArticleStatus;
   stage?: ArtifactStage;
@@ -170,23 +208,32 @@ type ExistingSlideArticle = {
  * This is the automation-side counterpart to {@link registerArticle}: it updates
  * ONLY the slides-owned fields via a partial update, so `manga` and the
  * registration-owned fields (registeredAt / registeredFrom / lastRegisteredAt)
- * are never clobbered (they are simply absent from the patch). title / headline
- * are filled via chooseText so a weaker (slide-derived) value never overwrites a
- * stronger existing one. The articleId is recomputed from the URL so the slides
+ * are never clobbered (they are simply absent from the patch). The title only
+ * fills a placeholder; with `replaceNonJapaneseTitle` (slides completed) it also
+ * replaces a title that has no Japanese text. The articleId is recomputed from the URL so the slides
  * land on the same node a Shortcut registration would create.
  */
-export async function upsertSlideArtifact(input: UpsertSlideArtifactInput): Promise<UpsertSlideArtifactResult | undefined> {
+export async function upsertSlideArtifact(
+  input: UpsertSlideArtifactInput,
+  db?: ArticleDb
+): Promise<UpsertSlideArtifactResult | undefined> {
   const sourceUrl = input.canonicalUrl || input.originalUrl;
   if (!sourceUrl) {
     return undefined;
   }
 
   const identity = createArticleIdentity(sourceUrl);
-  const ref = getDb().ref(`/articles/${identity.articleId}`);
+  const ref = (db ?? getDb()).ref(`/articles/${identity.articleId}`);
   const snapshot = await ref.get();
   const existing: ExistingSlideArticle | undefined = snapshot.exists() ? snapshot.val() : undefined;
 
-  const fallbackTitle = getUrlHost(identity.canonicalUrl) || identity.canonicalUrl;
+  const titleChange: TitleChange = {
+    current: existing?.title,
+    candidate: input.title,
+    canonicalUrl: identity.canonicalUrl,
+    overwrite: input.replaceNonJapaneseTitle ? "unless-japanese" : undefined
+  };
+  const title = planTitle(titleChange, !existing);
   const slidesUrl = normalizeSlidesUrl(input.slidesUrl || existing?.slides?.url || "", input.presentationId);
   const updatedAt = input.updatedAt || nowJstIso();
   const slides = shouldPreserveManualArtifact(existing?.slides)
@@ -205,7 +252,7 @@ export async function upsertSlideArtifact(input: UpsertSlideArtifactInput): Prom
     articleId: identity.articleId,
     canonicalUrl: identity.canonicalUrl,
     originalUrl: existing?.originalUrl || input.originalUrl || sourceUrl,
-    title: chooseText(input.title, existing?.title, fallbackTitle),
+    ...title.patch,
     source: {
       kind: identity.sourceKind,
       headline: chooseText(input.headline, existing?.source?.headline, "")
@@ -215,6 +262,7 @@ export async function upsertSlideArtifact(input: UpsertSlideArtifactInput): Prom
   };
 
   await ref.update(patch);
+  if (title.fill) await fillTitle(ref, titleChange);
 
   return {
     articleId: identity.articleId,
@@ -264,22 +312,26 @@ type ExistingArtifact = {
  * (registeredAt / registeredFrom / lastRegisteredAt) are never clobbered (they
  * are simply absent from the patch). The deck URL is a NotebookLM *artifact* URL
  * — NOT a Google Slides URL — so it is stored verbatim (no normalizeSlidesUrl).
- * title / headline use chooseText so a weaker value never overwrites a stronger
- * existing one. The articleId is recomputed from the article URL so the manga
- * lands on the same node a Shortcut registration / slides write would create.
+ * The title only fills a placeholder (empty / host / URL). The articleId is
+ * recomputed from the article URL so the manga lands on the same node a Shortcut
+ * registration / slides write would create.
  */
-export async function upsertMangaArtifact(input: UpsertMangaArtifactInput): Promise<UpsertMangaArtifactResult | undefined> {
+export async function upsertMangaArtifact(
+  input: UpsertMangaArtifactInput,
+  db?: ArticleDb
+): Promise<UpsertMangaArtifactResult | undefined> {
   const sourceUrl = input.articleUrl;
   if (!sourceUrl) {
     return undefined;
   }
 
   const identity = createArticleIdentity(sourceUrl);
-  const ref = getDb().ref(`/articles/${identity.articleId}`);
+  const ref = (db ?? getDb()).ref(`/articles/${identity.articleId}`);
   const snapshot = await ref.get();
   const existing: ExistingMangaArticle | undefined = snapshot.exists() ? snapshot.val() : undefined;
 
-  const fallbackTitle = getUrlHost(identity.canonicalUrl) || identity.canonicalUrl;
+  const titleChange: TitleChange = { current: existing?.title, candidate: input.title, canonicalUrl: identity.canonicalUrl };
+  const title = planTitle(titleChange, !existing);
   const deckUrl = input.deckUrl || existing?.manga?.url || "";
   const updatedAt = nowJstIso();
   const manga = shouldPreserveManualArtifact(existing?.manga)
@@ -298,7 +350,7 @@ export async function upsertMangaArtifact(input: UpsertMangaArtifactInput): Prom
     articleId: identity.articleId,
     canonicalUrl: identity.canonicalUrl,
     originalUrl: existing?.originalUrl || input.articleUrl || sourceUrl,
-    title: chooseText(input.title, existing?.title, fallbackTitle),
+    ...title.patch,
     source: {
       kind: identity.sourceKind,
       headline: chooseText(input.headline, existing?.source?.headline, "")
@@ -308,6 +360,7 @@ export async function upsertMangaArtifact(input: UpsertMangaArtifactInput): Prom
   };
 
   await ref.update(patch);
+  if (title.fill) await fillTitle(ref, titleChange);
 
   return {
     articleId: identity.articleId,
@@ -329,13 +382,18 @@ export type UpsertVideoArtifactInput = {
   sizeBytes?: number;
 };
 
-export async function upsertVideoArtifact(input: UpsertVideoArtifactInput): Promise<{ articleId: string; isNew: boolean }> {
+export async function upsertVideoArtifact(
+  input: UpsertVideoArtifactInput,
+  db: ArticleDb = getDb()
+): Promise<{ articleId: string; isNew: boolean }> {
   const identity = createArticleIdentity(input.articleUrl);
-  const ref = getDb().ref(`/articles/${identity.articleId}`);
+  const ref = db.ref(`/articles/${identity.articleId}`);
   const snapshot = await ref.get();
   const existing = snapshot.exists() ? snapshot.val() as {
     originalUrl?: string; title?: string; source?: { headline?: string }; video?: ExistingArtifact & { fileId?: string };
   } : undefined;
+  const titleChange: TitleChange = { current: existing?.title, candidate: input.title, canonicalUrl: identity.canonicalUrl };
+  const title = planTitle(titleChange, !existing);
   const updatedAt = nowJstIso();
   const video = shouldPreserveManualArtifact(existing?.video)
     ? existing?.video
@@ -355,11 +413,12 @@ export async function upsertVideoArtifact(input: UpsertVideoArtifactInput): Prom
     articleId: identity.articleId,
     canonicalUrl: identity.canonicalUrl,
     originalUrl: existing?.originalUrl || input.articleUrl,
-    title: chooseText(input.title, existing?.title, getUrlHost(identity.canonicalUrl) || identity.canonicalUrl),
+    ...title.patch,
     source: { kind: identity.sourceKind, headline: chooseText(input.headline, existing?.source?.headline, "") },
     video,
     updatedAt
   });
+  if (title.fill) await fillTitle(ref, titleChange);
   return { articleId: identity.articleId, isNew: !existing };
 }
 
@@ -788,16 +847,16 @@ export async function setInboxSummaryStatus(
 }
 
 /** タイトルが登録時の仮のもの(ホスト名やURL)のままなら、取得したタイトルに置き換える。 */
-export async function replacePlaceholderTitle(articleUrl: string, title: string): Promise<boolean> {
+export async function replacePlaceholderTitle(articleUrl: string, title: string, db?: ArticleDb): Promise<boolean> {
   const clean = title.replace(/\s+/g, " ").trim().slice(0, MAX_TEXT_LENGTH);
   if (!clean) return false;
   const identity = createArticleIdentity(articleUrl);
-  const ref = getDb().ref(`/articles/${identity.articleId}`);
-  const current = String((await ref.child("title").get()).val() ?? "");
-  const placeholders = ["", identity.canonicalUrl, getUrlHost(identity.canonicalUrl)];
-  if (!placeholders.includes(current.trim())) return false;
-  await ref.update({ title: clean });
-  return true;
+  // URL はタイトルとして書かない(X の記事は取得したタイトルが URL になる)
+  if (isPlaceholderTitle(clean, identity.canonicalUrl)) return false;
+  return fillTitle((db ?? getDb()).ref(`/articles/${identity.articleId}`), {
+    candidate: clean,
+    canonicalUrl: identity.canonicalUrl
+  });
 }
 
 // ---- 深掘りレポート

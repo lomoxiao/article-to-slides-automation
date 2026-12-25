@@ -98,7 +98,7 @@ export function defaultBundleDeps(): BundleDeps {
     runPrompt: runCodexPrompt,
     synthesizeAudio: synthesizeDigestAudio,
     store: {
-      register: (input) => registerArticle({ ...input, registeredFrom: "bundle" }),
+      register: (input) => registerArticle({ ...input, registeredFrom: "bundle", overwriteTitle: true }),
       saveSource: (url, markdown, title) =>
         upsertArticleSource(url, markdown, { version: 2, method: "bundle_synthesis", title }),
       saveTldr: upsertArticleTldr,
