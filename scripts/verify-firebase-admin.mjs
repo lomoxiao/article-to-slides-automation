@@ -9,7 +9,7 @@
 //   1) npm i firebase-admin
 //   2) set these in .env (or ~/.content-extractor/.env):
 //        FIREBASE_DATABASE_URL=https://<project-id>-default-rtdb.asia-southeast1.firebasedatabase.app
-//        FIREBASE_SERVICE_ACCOUNT_PATH=C:\Users\lomox\.content-extractor\firebase-admin.json
+//        FIREBASE_SERVICE_ACCOUNT_PATH=C:\Users\<you>\.content-extractor\firebase-admin.json
 //   3) node scripts/verify-firebase-admin.mjs
 //
 // This file is plain ESM (.mjs) and lives outside src/, so it does not affect
