@@ -1,26 +1,23 @@
-import { registerArticle } from "../shared/firebaseArticleStore.js";
-import { normalizeSaveOrigin } from "../shared/registeredFrom.js";
+import { readFileSync } from "node:fs";
+import { parseArticleDispatch, publicRegisterResult, redactDispatchError } from "../shared/articleDispatch.js";
+import { registerArticle, type RegisterArticleInput } from "../shared/firebaseArticleStore.js";
 import { fail } from "./lib/cli.js";
-import { sanitizeArticleUrl } from "../utils/url.js";
 
 // Entry point for the GitHub Actions `repository_dispatch` workflow.
-// The workflow maps client_payload.{url,title,headline,from} to these env vars.
-const url = sanitizeArticleUrl(process.env.ARTICLE_URL ?? "");
-const title = process.env.ARTICLE_TITLE || undefined;
-const headline = process.env.ARTICLE_HEADLINE || undefined;
-// 保存元(iPhone のショートカット / PC のブックマークレット)。知らない値は shortcut に丸める。
-const registeredFrom = normalizeSaveOrigin(process.env.ARTICLE_FROM);
-
-if (!url.trim()) {
-  fail("ARTICLE_URL is required");
+// Reads client_payload.{url,title,headline,from} from the event file.
+const eventPath = process.env.GITHUB_EVENT_PATH;
+if (!eventPath) {
+  fail("GITHUB_EVENT_PATH is not set");
 }
 
+let input: RegisterArticleInput | undefined;
 try {
-  const result = await registerArticle({ url, title, headline, registeredFrom });
-  console.log(JSON.stringify({ ok: true, ...result }, null, 2));
+  input = parseArticleDispatch(readFileSync(eventPath, "utf8"));
+  const result = await registerArticle(input);
+  console.log(JSON.stringify(publicRegisterResult(result), null, 2));
   // firebase-admin keeps an open Realtime Database connection that would keep
   // the process alive; exit explicitly once the write completes.
   process.exit(0);
 } catch (error) {
-  fail(`registerArticle failed: ${error instanceof Error ? error.message : String(error)}`);
+  fail(`registerArticle failed: ${redactDispatchError(error instanceof Error ? error.message : String(error), input)}`);
 }
