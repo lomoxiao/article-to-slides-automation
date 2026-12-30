@@ -64,7 +64,8 @@ function parseJsonReport(output: string): unknown {
 }
 
 export async function snapshotProject(projectDir: string, outputDir: string, sceneMidpoints: number[]): Promise<void> {
-  await run(["snapshot", projectDir, "--output", outputDir, "--at", sceneMidpoints.map((value) => value.toFixed(3)).join(","), "--no-end"]);
+  // --describe の既定は有効で、GEMINI_API_KEY があると画面写真が Gemini に送られる。
+  await run(["snapshot", projectDir, "--output", outputDir, "--at", sceneMidpoints.map((value) => value.toFixed(3)).join(","), "--no-end", "--describe", "false"]);
 }
 
 export async function renderProject(projectDir: string, outputPath: string): Promise<void> {
